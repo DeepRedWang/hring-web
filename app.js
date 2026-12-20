@@ -1,5 +1,5 @@
-import {Collector, pickDevice, deviceProblem, browserGuide} from './bluetooth.js?v=3'
-import {Scope} from './chart.js'
+import {Collector, pickDevice, deviceProblem, browserGuide} from './bluetooth.js?v=4'
+import {Scope} from './chart.js?v=4'
 import {Archive} from './store.js'
 import {estimatePulse, UPDATE_MS} from './pulse.js'
 
@@ -44,6 +44,38 @@ document.querySelectorAll('dialog').forEach(d=>{
 })
 
 const scope = new Scope()
+const viewport=$('viewport')
+let touch,swipedAt=0
+viewport.addEventListener('scroll',()=>{scope.lastScroll=Date.now()},{passive:true})
+viewport.addEventListener('touchstart',e=>{
+  touch=e.touches.length===1?e.touches[0]:null
+  swipedAt=0
+},{passive:true})
+viewport.addEventListener('touchmove',e=>{
+  if (!touch || e.touches.length!==1) {touch=null;return}
+  const dx=e.touches[0].clientX-touch.clientX, dy=e.touches[0].clientY-touch.clientY
+  if (Math.abs(dx)+Math.abs(dy)>10) swipedAt=Date.now()
+  // Keep vertical pulls at the outer boundaries inside the page. Preserve
+  // regular scrolling, zoom gestures and the dialogs' own scrolling.
+  if (e.cancelable && Math.abs(dy)>Math.abs(dx) &&
+      ((dy>0 && viewport.scrollTop<=0) ||
+       (dy<0 && viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop<=1))) e.preventDefault()
+},{passive:false})
+function fromSwipe(e) {return e?.detail>0 && Date.now()-swipedAt<500}
+
+const activeKey='hring.active'
+let leaving=false, interrupted=false
+// This tab's marker contains no device identifier or sensor readings.
+try {
+  interrupted=sessionStorage.getItem(activeKey)==='1'
+  sessionStorage.removeItem(activeKey)
+} catch (_) {}
+function markActive(active) {
+  try {
+    if (active) sessionStorage.setItem(activeKey,'1')
+    else sessionStorage.removeItem(activeKey)
+  } catch (_) {}
+}
 let mode = 'idle', device=null, batteryAt=0, currentLock=null, waking=false, savedError=''
 let lastFailure='', firstAt=0, lastAt=0, connection=0, archiveReady=false
 let needFresh=false
@@ -66,11 +98,18 @@ function updatePulse() {
   if (result && archive.file) append(result,result.at)
 }
 function resetStats() {
-  sums={ppg:0,acc:0,jumps:[0,0],gaps:[0,0],previous:[null,null],hidden:0}
+  sums={ppg:0,acc:0,jumps:[0,0],gaps:[0,0],previous:[null,null],hidden:0,pause:0,firstIssue:''}
   firstAt=lastAt=0
   connection=0
 }
 resetStats()
+function incident(reason) {
+  if (sums.firstIssue) return
+  const now=Date.now()
+  const scroll=scope.lastScroll && scope.lastScroll>=firstAt && firstAt ?
+    ' · 距滚动 '+((now-scope.lastScroll)/1000).toFixed(1)+' 秒':''
+  sums.firstIssue=clock(now)+' · '+reason+scroll
+}
 
 function environment() {
   return browserGuide(navigator,window.isSecureContext,document.permissionsPolicy)
@@ -94,7 +133,6 @@ function status(title,detail) {
   $('status').className='badge'+(['已连接','采集中','测量中'].includes(title)?' good':mode==='idle'?'':' pending')
   if (title==='等待重连') {
     stopPulse()
-    lastFailure=detail
     archive.flush()
   }
   if (title==='停止中') {stopPulse();$('connect').disabled=true}
@@ -172,7 +210,10 @@ const collector = new Collector({
   },
   state:status,
   battery,
+  paused(ms) { sums.pause=Math.max(sums.pause,ms) },
+  incident,
   problem(message,early) {
+    incident(message)
     lastFailure=clock(Date.now())+' · '+message
     if (early) needFresh=true
   },
@@ -196,6 +237,7 @@ const collector = new Collector({
     append({kind:'spo2',percent:reading.percent},reading.time)
   },
   end(message) {
+    if (!leaving) markActive(false)
     stopPulse()
     $('retryBar').hidden=true
     if (needFresh || environment().platform==='iPhone / iPad' || /Bluefy/i.test(navigator.userAgent)) device=null
@@ -242,23 +284,28 @@ async function begin(oxygen=false, all=false, repick=false) {
     lastFailure=''
   }
   controls(oxygen?'oxygen':'stream')
+  markActive(true)
   wake()
   await collector.start(device,scope.mask,oxygen)
 }
-on('connect',()=>{ if (mode==='idle') begin();else if (mode!=='choose') collector.stop() })
+on('connect',e=>{
+  if (fromSwipe(e)) return
+  if (mode==='idle') begin()
+  else if (mode!=='choose') collector.stop()
+})
 on('measure',()=>begin(true))
 on('help',()=>{refreshHelp();show('helpDialog')})
 on('allDevices',()=>{close('helpDialog');begin(false,true,true)})
 on('selectAgain',()=>{close('statsDialog');begin(false,false,true)})
-on('freshDevice',()=>{
-  if (!collector.retry) return
+on('freshDevice',e=>{
+  if (fromSwipe(e) || !collector.retry) return
   // Cancel the old timer synchronously so requestDevice keeps the user gesture.
   collector.stop()
   device=null
   begin(false,false,true)
 })
 on('copy',async()=>{
-  const url=location.origin+location.pathname
+  const url=location.origin+location.pathname+'?v=4'
   try {
     await navigator.clipboard.writeText(url)
     put('copy','已复制本页地址')
@@ -305,7 +352,7 @@ document.addEventListener('visibilitychange',()=>{
 })
 window.addEventListener('pagehide',e=>{
   archive.flush()
-  if(!e.persisted) collector.stop()
+  if(!e.persisted) {leaving=true;collector.leavePage()}
 })
 function renderStats() {
   const now=Date.now()
@@ -325,6 +372,8 @@ function renderStats() {
     '三轴最大间隔':sums.gaps[1]?sums.gaps[1]+' ms':'—',
     '已尝试重连':Math.max(0,connection-1)+' 次',
     '采集中切到后台':sums.hidden+' 次',
+    '网页计时延迟超过 1 秒':sums.pause?'最长 '+(sums.pause/1000).toFixed(1)+' 秒':'未记录',
+    '采集时页面重载':interrupted?'检测到未结束的采集':'未记录',
     '电量查询时间':batteryAt?clock(batteryAt):'—'
   }
   const dl=$('stats')
@@ -338,7 +387,8 @@ function renderStats() {
     }
     dl.children[i].lastChild.textContent=value
   })
-  put('lastError',lastFailure?'最近提示 · '+lastFailure:'')
+  put('lastError',[sums.firstIssue?'首次异常 · '+sums.firstIssue:'',
+    lastFailure?'最近提示 · '+lastFailure:''].filter(Boolean).join('\n'))
 }
 on('diagnose',()=>{show('statsDialog');renderStats()})
 setInterval(()=>{if(!document.hidden)renderStats()},300)
@@ -416,4 +466,4 @@ async function files() {
 on('history',()=>{show('historyDialog');files()})
 plotLabel()
 controls('idle')
-notice(environment().issue)
+notice(environment().issue || (interrupted?'上次采集未正常结束，页面已重新载入。请重新连接戒指。':''))

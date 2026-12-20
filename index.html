@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; media-src 'none'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>HRing · 实时波形</title>
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 <link rel="icon" href="mark.svg">
 </head>
 <body>
@@ -28,6 +28,7 @@
 <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/></symbol>
 <symbol id="more" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
 </svg>
+<div id="viewport">
 <header><div class="wrap topline">
   <div class="brand"><img src="mark.svg" alt="">HRing</div>
   <nav><button id="history"><svg><use href="#book"/></svg>本机记录</button><button id="help" aria-label="连接帮助"><svg><use href="#info"/></svg><span>连接帮助</span></button></nav>
@@ -43,7 +44,7 @@
   </section>
   <div id="notice" hidden role="status"></div>
   <div class="row" id="retryBar" hidden>
-    <span>正在自动重连。若仍无电量，可重新扫描戒指。</span>
+    <span>正在自动重连。若一直找不到戒指，可点「停止采集」暂停重试，再查看「连接帮助」。</span>
     <button id="freshDevice">重新选择戒指</button>
   </div>
   <div class="layout">
@@ -61,7 +62,7 @@
         <div><span>三轴实收</span><strong id="acc">—</strong><small>Hz</small></div>
         <div><span>采集时长</span><strong id="elapsed">00:00:00</strong></div>
       </div>
-      <div id="scope">
+      <div id="scope" class="dual">
         <canvas aria-label="十秒波形图，依次为绿光、红外、红光、三轴加速度" id="canvas"></canvas>
         <div class="caption g"><i></i>绿光</div>
         <div class="caption ir"><i></i>红外</div>
@@ -75,7 +76,8 @@
       <section class="panel settings">
         <h2><svg><use href="#tune"/></svg>采集设置</h2>
         <div class="row pref"><span>目标采样率</span><b>100 Hz</b></div>
-        <div class="row pref"><span>光学通道</span><div class="segment"><button id="three" aria-pressed="true">三色</button><button id="two" aria-pressed="false">双色</button></div></div>
+        <div class="row pref"><span>光学通道</span><div class="segment"><button id="two" aria-pressed="true">双色</button><button id="three" aria-pressed="false">三色</button></div></div>
+        <p class="hint" id="opticsHint">默认绿光和红外。选择三色可增加红光，部分设备可能停包。</p>
         <label class="row pref"><span>平滑滚动<small>缓冲 1.6 秒</small></span><input type="checkbox" role="switch" id="smooth"></label>
         <label class="row pref"><span>屏幕常亮</span><input type="checkbox" role="switch" id="awake"></label>
         <label class="row pref"><span>自动保存<small>仅本机</small></span><input type="checkbox" role="switch" checked id="save"></label>
@@ -90,6 +92,7 @@
   </div>
   <footer><span><svg><use href="#shield"/></svg>波形仅在本机处理</span><span>仅供研究使用，不作医疗判断</span></footer>
 </main>
+</div>
 <dialog id="helpDialog" aria-labelledby="helpTitle">
   <div class="row"><h2 id="helpTitle">连接帮助</h2><button class="close" aria-label="关闭"><svg><use href="#cross"/></svg></button></div>
   <h3 id="platformTitle">网页蓝牙</h3>
@@ -99,10 +102,11 @@
   <h3>选择浏览器</h3>
   <p>安卓手机请用 Chrome，Windows 电脑请用 Chrome 或 Edge。iPhone 和 iPad 请用 <a href="https://apps.apple.com/cn/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noreferrer">Bluefy</a>。从微信收到链接时，复制到对应浏览器打开。</p>
   <h3>找不到 R99 戒指？</h3>
-  <p>取下充电座并戴好戒指。先暂停电脑采集和微信小程序，断开原厂 App。把戒指靠近手机，再点击「连接戒指」。如果列表为空，可展开所有蓝牙设备，核对 R99 名称后的编号再选择。</p>
+  <p>先点「停止采集」暂停重连，关闭其他采集网页，断开电脑、小程序和原厂 App 的连接。将戒指靠近手机，等 15 秒再连接。也可以点「显示全部蓝牙设备」，核对 R99 名称后的编号。</p>
+  <p>如果其他手机也搜不到，试着将戒指放回充电座再取下。若每次都要这样才能再次发现，请记录「收包详情」中的首次异常，向厂商核实断线后恢复广播的条件。</p>
   <button id="allDevices" class="outline">显示全部蓝牙设备</button>
   <h3>采集与重连</h3>
-  <p>连接时核对 YC162R99 和固件 0.01，配置并回读 100 Hz。三色光学连续出数 10 秒后启动三轴。三轴常成批到达，蓝牙不稳可停止后切换双色。前台断线会自动重试。</p>
+  <p>连接时核对 YC162R99 和固件 0.01，配置并回读 100 Hz。默认采集绿光、红外和三轴。三色模式会增加红光，光学持续出数 10 秒后启动三轴。前台断线会自动重试。退出网页前请先点「停止采集」，等到显示「已断开」。</p>
   <p>在 Bluefy 中手动停止后，再次连接会重新弹出设备列表。若重连时电量一直为横线，可在重试间隔点击「重新选择戒指」。若仍然失败，可在「收包详情」查看失败步骤。</p>
   <p>锁屏或切到后台时，系统可能暂停网页。常亮选项仅在采集期间尝试阻止自动熄屏，不保证后台运行。</p>
   <h3>查看与导出</h3>
@@ -120,9 +124,9 @@
   <dl id="stats"></dl>
   <p>实收速率根据最近 10 秒内收到的完整数据包估算。超过 2 秒未收到数据时显示横线。跳号按每路相邻包的序号统计，实际间断不会补点。电量在稳定采集时约每分钟查询一次。</p>
   <p id="lastError"></p>
-  <p class="hint" id="build">网页版本 3 · 蓝牙重连</p>
+  <p class="hint" id="build">网页版本 4 · 双色优先</p>
   <button id="selectAgain" class="outline">重新选择戒指</button>
 </dialog>
 <noscript>请开启 JavaScript 后使用蓝牙采集。</noscript>
-<script type="module" src="./app.js?v=3"></script>
+<script type="module" src="./app.js?v=4"></script>
 </body></html>

@@ -2,6 +2,10 @@
 :root{font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#182c34;background:#f4f7f8;--green:#008570;--edge:#e1e9ea;--sub:#617480;--dim:#526770;--black:#14272c;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;-webkit-text-size-adjust:100%;font-variant-numeric:tabular-nums}
 [hidden],.symbols{display:none!important}
 body,h1,h2,h3,p,dl,dd{margin:0}
+html,body{height:100%;overflow:hidden;overscroll-behavior-y:none}
+#viewport{height:100%;overflow-y:auto;overscroll-behavior-y:none}
+.zoom #viewport{overflow:hidden}
+#opticsHint{font-size:.8125rem;padding-bottom:9px;border-bottom:1px solid #edf1f2}
 svg{flex:none;width:1.24em;height:1.24em;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
 button,input,a{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 button{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:transparent;border:0;padding:0 8px;font:inherit;color:inherit;cursor:pointer;min-height:42px;border-radius:10px;font-weight:550;white-space:nowrap}
@@ -44,6 +48,7 @@ h1{font-size:1.875rem;line-height:1.25;letter-spacing:-.75px;font-weight:650;whi
 #retryBar{gap:12px;font-size:.875rem;margin:0 0 14px;padding:9px 12px;border:1px solid #c0e9df;border-radius:12px;background:#edfaf6;color:#135649}
 #retryBar button{background:var(--green);color:white;min-height:40px;padding:0 12px}
 #lastError,#detail{overflow-wrap:anywhere}
+#lastError{white-space:pre-line}
 .layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px;align-items:stretch}
 .panel,dialog{background:white;border:1px solid var(--edge);border-radius:20px;box-shadow:0 3px 8px rgba(18,44,64,.025)}
 .panel{padding:23px 24px;min-width:0}
@@ -75,6 +80,9 @@ canvas{position:absolute;inset:0;width:100%;height:calc(100% + 25px);display:blo
 .caption,.channel{position:absolute;display:flex;align-items:center;gap:7px;left:11px;color:#334d56;font-size:.875rem;line-height:1.45;font-weight:550;pointer-events:none}
 .caption{padding:0 3px;background:#ffffffdc;border-radius:5px}
 .g,#v0{top:7px}.ir,#v1{top:calc(25% + 7px)}.r,#v2{top:calc(50% + 7px)}.motion,#v3{top:calc(75% + 7px)}
+.dual .r,.dual #v2{display:none}
+.dual .ir,.dual #v1{top:calc(33.333% + 6px)}
+.dual .motion,.dual #v3{top:calc(66.667% + 6px)}
 .caption i{height:8px;width:8px}
 .g i{background:var(--ppg)}.ir i{background:var(--ir)}.r i{background:var(--r)}
 em{font-style:normal;color:var(--x);font-weight:650;font-size:.8125rem}

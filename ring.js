@@ -253,10 +253,15 @@ class Session {
       }
       if (now - Math.max(this.last.ppg, this.last.acc || joined) > 8000 ||
           now - this.last.ppg > 12000 || now - (this.last.acc || joined) > 12000) {
-        throw new Error('数据停包')
+        await this.onStall(now)
+        continue
       }
       if (both && now >= this.nextBattery) await this.refreshBattery(now)
     }
+  }
+
+  async onStall() {
+    throw new Error('数据停包')
   }
 
   async measure() {

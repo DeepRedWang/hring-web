@@ -19,6 +19,7 @@ const empty = () => ({ppg:new Trace(), acc:new Trace()})
 export class Scope {
   constructor() {
     this.canvas = document.getElementById('canvas')
+    this.plot = document.getElementById('scope')
     this.ctx = this.canvas.getContext('2d')
     this.nodes = [0,1,2,3].map(i => document.getElementById('v'+i))
     this.traces = empty()
@@ -27,7 +28,8 @@ export class Scope {
     this.smooth = false
     this.last = 0
     this.dirty = true
-    this.mask = 7
+    this.mask = 5
+    this.lastScroll = 0
     this.resize = this.resize.bind(this)
     this.resize()
     if (typeof ResizeObserver === 'function') {
@@ -40,6 +42,8 @@ export class Scope {
   resize() {
     const {width,height} = this.canvas.getBoundingClientRect()
     const scale = Math.min(window.devicePixelRatio || 1,3)
+    if (width===this.width && height-25===this.height && scale===this.scale) return
+    this.scale = scale
     this.width = width
     this.height = height-25
     this.canvas.width = Math.round(width * scale)
@@ -57,8 +61,10 @@ export class Scope {
     this.dirty = true
   }
   frame(t) {
-    if (t-this.last >= 31 && !document.hidden) {
-      const end = windowEnd(this.traces,this.smooth,Date.now())
+    // Reduce canvas work during a swipe without throttling BLE or recording.
+    const now=Date.now()
+    if (t-this.last >= (now-this.lastScroll<200?125:31) && !document.hidden) {
+      const end = windowEnd(this.traces,this.smooth,now)
       if ((this.dirty || end !== this.end) && this.height>0) {
         this.end = end
         this.paint(end)
@@ -69,7 +75,14 @@ export class Scope {
     requestAnimationFrame(next => this.frame(next))
   }
   paint(end) {
-    const c = this.ctx, w = this.width, h = this.height, lane = h/4
+    const dual = (this.traces.ppg.tag ?? this.mask)===5
+    const lanes = dual?[0,1,3]:[0,1,2,3]
+    const c = this.ctx, w = this.width, h = this.height, lane = h/lanes.length
+    if (this.dual!==dual) {
+      this.dual=dual
+      this.plot.classList.toggle('dual',dual)
+      this.canvas.setAttribute('aria-label',dual?'十秒波形图，依次为绿光、红外、三轴加速度':'十秒波形图，依次为绿光、红外、红光、三轴加速度')
+    }
     c.clearRect(0,0,w,h+25)
     c.lineWidth = 1
     c.font = '12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif'
@@ -82,9 +95,9 @@ export class Scope {
         const x = half((w-1)*i/40)
         c.moveTo(x,0);c.lineTo(x,h)
       }
-      for (let i=0;i<=16;i++) {
+      for (let i=0;i<=lanes.length*4;i++) {
         if ((i%4===0)!==major) continue
-        const y = half(h*i/16)
+        const y = half(lane*i/4)
         c.moveTo(0,y);c.lineTo(w,y)
       }
       c.stroke()
@@ -95,17 +108,17 @@ export class Scope {
       c.fillText(i===10?'0 s':String(i-10),w*i/10,h+19)
     }
     const ppg = inWindow(this.traces.ppg,end), acc = inWindow(this.traces.acc,end)
-    for (let i=0;i<4;i++) {
+    for (let row=0;row<lanes.length;row++) {
+      const i=lanes[row]
       const motion = i===3, data = motion?acc:ppg
       const key = !motion && this.filtered ? 'values':'raw'
       const channels = motion?[0,1,2]:[i]
       const text = this.nodes[i]
-      const missing = i===2 && (this.traces.ppg.tag ?? this.mask)===5
-      if (!data.length || missing) {
-        text.textContent = missing ? '双色模式' : this.preview ? '' : '—'
-        if (missing || !this.preview) continue
+      if (!data.length) {
+        text.textContent = this.preview ? '' : '—'
+        if (!this.preview) continue
       }
-      const loY = i*lane + Math.min(23,lane*.31), hiY = (i+1)*lane-6
+      const loY = row*lane + Math.min(23,lane*.31), hiY = (row+1)*lane-6
       const center = (loY+hiY)*.5
       let low=Infinity, high=-Infinity
       for (const p of data) for (const k of channels) {
@@ -118,7 +131,7 @@ export class Scope {
       }).join('  ')
       const mid = (low+high)/2, scale = (hiY-loY)/Math.max(2,high-low)
       c.save()
-      c.beginPath(); c.rect(0,i*lane,w,lane); c.clip()
+      c.beginPath(); c.rect(0,row*lane,w,lane); c.clip()
       c.lineJoin='round'; c.lineCap='round'
       for (const k of channels) {
         const index=motion?k+3:i

@@ -1,5 +1,5 @@
 import { NAME, SERVICE, COMMAND, STREAM, Frames } from './protocol.js'
-import { Session } from './ring.js'
+import { Session } from './ring.js?v=4'
 
 // Feature detection is definitive. The reported OS is used only for instructions.
 export function browserGuide(nav, secure, policy) {
@@ -66,6 +66,12 @@ async function knownDevice(nav, previous) {
   } catch (_) {return previous}
 }
 
+// A timed-out native connect may complete after its JS session was disposed.
+// Never let its cleanup disconnect a newer session for the same device.
+const owners=new Map()
+function releaseLink(gatt) {
+  try { Promise.resolve(gatt.disconnect()).catch(()=>{}) } catch (_) {}
+}
 // One adapter per attempt. Never keep services or characteristics across reconnects.
 export class WebGatt {
   constructor(device, {nav=globalThis.navigator, retry=false, progress=()=>{}}={}) {
@@ -119,9 +125,15 @@ export class WebGatt {
       }
       if (this.closed) return
       this.stage('建立蓝牙连接')
+      this.key=this.device.id || this.device.gatt
+      owners.set(this.key,this)
       this.device.addEventListener('gattserverdisconnected',this.onDisconnect)
       const server = await this.device.gatt.connect()
-      if (this.closed || this.dropped) throw Error('连接已中断')
+      if (this.closed || this.dropped) {
+        if (this.closed && !owners.has(this.key) && this.device.gatt.connected!==false)
+          releaseLink(this.device.gatt)
+        throw Error('连接已中断')
+      }
       this.server = typeof server?.getPrimaryService==='function' ? server : this.device.gatt
       if (this.apple) await pause(this.retry?650:320)
     })
@@ -212,8 +224,9 @@ export class WebGatt {
     }
     this.subs.length = 0
     this.chars.clear()
-    if (!this.dropped && this.device.gatt.connected!==false) {
-      try { Promise.resolve(this.device.gatt.disconnect()).catch(()=>{}) } catch (_) {}
+    if (owners.get(this.key)===this) {
+      owners.delete(this.key)
+      if (!this.dropped && this.device.gatt.connected!==false) releaseLink(this.device.gatt)
     }
   }
   async closeBLEConnection(o) {
@@ -240,6 +253,48 @@ export class WebGatt {
 // write completed but the reply notification never arrived. Configuration
 // commands still require the model and firmware checks in Session.connect().
 class BrowserSession extends Session {
+  async delay(ms) {
+    const before=Date.now()
+    await super.delay(ms)
+    // A suspended web view can run expired timers ahead of queued BLE events.
+    // Give those callbacks a turn even while waiting for a channel's first frame.
+    const late=Date.now()-before-ms
+    if (late>1000 && this.active.length && !this.ending) {
+      this.paused?.(late)
+      await super.delay(1500)
+    }
+  }
+  async onStall(now) {
+    this.check()
+    const bothQuiet=now-Math.max(this.last.ppg,this.last.acc)>8000
+    const label=bothQuiet?'光学和三轴':now-this.last.ppg>12000?'光学':'三轴'
+    const reason=label+'停包'
+    this.incident?.(reason)
+    // STREAM carries both channels. Never unsubscribe a healthy channel to
+    // recover the other one. Only cycle the subscription on a silent live link.
+    const live=()=>!this.api.dropped && this.api.device.gatt.connected!==false
+    if (!live()) {
+      this.connected=false
+      throw Error(reason+'，蓝牙连接已失效')
+    }
+    const resumed=()=>Date.now()-Math.min(this.last.ppg,this.last.acc)<4000
+    this.state('等待数据',reason+'，等待延迟的数据')
+    await super.delay(1500)
+    if (!resumed() && bothQuiet && live() &&
+        Date.now()-Math.max(this.last.ppg,this.last.acc)>8000 &&
+        (!this.renewedAt || now-this.renewedAt>=30000)) {
+      this.renewedAt=Date.now()
+      this.state('恢复中','蓝牙尚未报告断开，正在恢复波形订阅')
+      this.parsers[STREAM]=new Frames()
+      try { await this.api.renew(STREAM) }
+      catch (e) { throw Error(reason+'，恢复订阅失败 · '+readable(e)) }
+      const end=Date.now()+3500
+      while (!resumed() && Date.now()<end) await super.delay(100)
+    }
+    this.check()
+    if (!resumed()) throw Error(reason+'，未收到蓝牙断开事件')
+    this.state('采集中','光学与三轴已恢复，沿用当前连接')
+  }
   async command(op,payload) {
     try {
       return await super.command(op,payload)
@@ -324,6 +379,8 @@ export class Collector {
     const s = this.active = new BrowserSession(radio, (title,detail) => {
       if (!this.stopping) h.state(title,detail)
     }, (packet,at) => h.sample(packet,at), (v,t) => h.battery(v,t))
+    s.paused=ms=>h.paused?.(ms)
+    s.incident=reason=>h.incident?.(reason)
     h.attempt(this.retries)
     let message = '', retry = false
     try {
@@ -339,7 +396,7 @@ export class Collector {
       } else await s.stream(this.mask)
     } catch (e) {
       if (!this.stopping) {
-        message = (handshake?'':radio.step+' · ')+readable(e)
+        message = (handshake?'':radio.step+' · ')+(radio.dropped?'浏览器报告蓝牙断开':readable(e))
         retry = !this.oxygen && !e.permanent && !e.auth
         h.problem?.(message, !handshake)
       }
@@ -365,6 +422,15 @@ export class Collector {
     } else if (this.active) {
       this.active.cancelled = true
       this.hooks.state('停止中','正在关闭传感器并断开连接')
+    }
+  }
+  leavePage() {
+    this.stop()
+    // During a non-cached navigation the event loop may never run again.
+    // Release the native connection now. Normal stops still wait for ACKs.
+    if (this.active) {
+      this.active.connected=false
+      this.active.api.dispose()
     }
   }
 }

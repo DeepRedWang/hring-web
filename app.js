@@ -56,6 +56,7 @@ document.querySelectorAll('dialog').forEach(d=>{
 })
 
 const scope = new Scope()
+scope.mask=preference('optics')==='7'?7:5
 const viewport=$('viewport')
 let touch,swipedAt=0
 viewport.addEventListener('scroll',()=>{scope.lastScroll=Date.now()},{passive:true})
@@ -91,6 +92,8 @@ function markActive(active) {
 let mode = 'idle', device=null, batteryAt=0, currentLock=null, waking=false, savedError=''
 let lastFailure='', firstAt=0, lastAt=0, connection=0, archiveReady=false
 let pendingChoice=null, autoPending=true
+let lookupTimer, lookupCount=0, lookupReason='未检查', lookupToken=0
+let linked=false, measuring=false, measuringAt=0, recoveryPending=false
 let sums = {}
 let pulseTimer, pulseAt=0, pulseCheck=0
 function stopPulse() {
@@ -110,11 +113,16 @@ function updatePulse() {
   if (result && archive.file) append(result,result.at)
 }
 function resetStats() {
-  sums={ppg:0,acc:0,jumps:[0,0],gaps:[0,0],previous:[null,null],hidden:0,pause:0,firstIssue:''}
+  sums={ppg:0,acc:0,jumps:[0,0],gaps:[0,0],previous:[null,null],hidden:0,pause:0,firstIssue:'',events:[],drops:0,restored:0}
+  recoveryPending=false
   firstAt=lastAt=0
   connection=0
 }
 resetStats()
+function logLink(reason) {
+  sums.events.unshift(clock(Date.now())+' · '+reason)
+  if (sums.events.length>12) sums.events.pop()
+}
 function incident(reason) {
   if (sums.firstIssue) return
   const now=Date.now()
@@ -140,6 +148,7 @@ async function refreshHelp() {
   }
 }
 function status(title,detail) {
+  if (title==='测量中' && measuring) measuringAt=Date.now()
   put('status',title)
   put('detail',detail)
   $('status').className='badge'+(['已连接','采集中','测量中'].includes(title)?' good':mode==='idle'?'':' pending')
@@ -147,7 +156,26 @@ function status(title,detail) {
     stopPulse()
     archive.flush()
   }
-  if (title==='停止中') {stopPulse();$('connect').disabled=true}
+  if (title==='停止中') {stopPulse();$('connect').disabled=true;linked=false;measureButton()}
+}
+function measureButton() {
+  const waiting=mode==='stream' && !linked
+  $('measure').disabled=measuring || waiting || (mode!=='idle' && mode!=='stream')
+  put('measure',measuring?'测量中…':waiting?'连接后可测量':mode==='stream'?'暂停波形并测一次':'单次测量')
+}
+function startMeasurement() {
+  measuring=true
+  measuringAt=0
+  put('oxygen','—')
+  put('measured',mode==='stream'?'正在准备，测量后自动恢复波形':'正在准备测量，请戴稳戒指')
+  measureButton()
+}
+function endMeasurement(message) {
+  measuring=false
+  measuringAt=0
+  put('measured',message)
+  measureButton()
+  plotLabel()
 }
 function controls(next) {
   mode=next
@@ -156,12 +184,12 @@ function controls(next) {
   $('connect').classList.toggle('stop',!idle&&!choosing)
   $('connectIcon').setAttribute('href',idle||choosing?'#bt':'#stop')
   put('connectText', idle?(environment().issue?'如何连接':device?'开始采集':'连接戒指'):choosing?'取消':mode==='oxygen'?'取消测量':'停止采集')
-  for (const id of ['three','two','measure','selectAgain','allDevices','byName']) $(id).disabled=!idle
-  put('measure',mode==='oxygen'?'等待戒指确认':mode==='stream'?'请先停止采集':'单次测量')
+  for (const id of ['selectAgain','allDevices','byName']) $(id).disabled=!idle
+  measureButton()
   renderStats()
 }
 function plotLabel() {
-  put('plotTitle',scope.preview?'示例波形':mode==='stream'?'实时波形':'最近波形')
+  put('plotTitle',scope.preview?'示例波形':mode==='stream'?(measuring?'波形已暂停':'实时波形'):'最近波形')
 }
 function saving() {
   put('saving',savedError || (!$('save').checked?'仅显示数据，未开启本机保存':
@@ -212,6 +240,8 @@ function battery(v, at=0) {
 }
 const collector = new Collector({
   attempt(retries) {
+    linked=false
+    measureButton()
     $('retryBar').hidden=true
     stopPulse()
     connection=retries+1
@@ -221,24 +251,48 @@ const collector = new Collector({
     plotLabel()
   },
   state:status,
+  switched() {
+    archive.finish()
+    stopPulse()
+    sums.previous=[null,null]
+    scope.reset()
+    opticsHint()
+    plotLabel()
+  },
   battery,
   paused(ms) { sums.pause=Math.max(sums.pause,ms) },
-  incident,
+  incident(reason) {incident(reason);logLink(reason+'，尝试保持原连接')},
+  recovered() {logLink('原连接恢复收包')},
   verified(current) {
     device=current
+    linked=true
+    measureButton()
     if (current.id && $('autoConnect').checked) preference('device',current.id)
   },
-  problem(message) {
+  problem(message,early,dropped) {
+    linked=false
+    if (measuring) endMeasurement('本次测量中断，未确认血氧结果')
+    measureButton()
+    if (dropped) sums.drops++
+    if (!early || !recoveryPending) logLink(message)
+    if (!early && mode==='stream') recoveryPending=true
     incident(message)
     lastFailure=clock(Date.now())+' · '+message
   },
   reselect(active) { $('retryBar').hidden=!active },
   sample(wave,at) {
+    if (recoveryPending) {
+      recoveryPending=false
+      sums.restored++
+      logLink('重新连接后已收到波形')
+    }
     const i=wave.kind==='ppg'?0:1
     if (!firstAt) firstAt=at
     lastAt=at
     const before=scope.traces[wave.kind].jumps
+    const oldTag=scope.traces.ppg.tag
     scope.push(wave,at)
+    if (oldTag!==scope.traces.ppg.tag) opticsHint()
     if (wave.kind==='ppg' && !pulseTimer) pulseTimer=setInterval(updatePulse,UPDATE_MS)
     sums[wave.kind]+=wave.rows.length
     sums.jumps[i]+=scope.traces[wave.kind].jumps-before
@@ -248,17 +302,20 @@ const collector = new Collector({
   },
   oxygen(reading) {
     put('oxygen',reading.percent)
-    put('measured','单次测量 · '+clock(reading.time,true))
+    endMeasurement('戒指单次测量 · '+clock(reading.time,true))
     append({kind:'spo2',percent:reading.percent},reading.time)
+    archive.finish()
   },
+  measureFailed(message) {endMeasurement(message)},
   end(message) {
+    linked=false
+    if (measuring) endMeasurement('本次测量已停止')
     if (!leaving) markActive(false)
     stopPulse()
     $('retryBar').hidden=true
     // A normal stop releases GATT but preserves the selected device handle.
     const clean = message.startsWith('已断开') || message.startsWith('已暂停') || message.startsWith('戒指已确认')
     if (!clean) device=null
-    if (mode==='oxygen' && $('oxygen').textContent==='—') put('measured','本次未获得有效结果')
     archive.finish().then(saving)
     controls('idle')
     status(clean?'已断开':'未连接',message)
@@ -273,38 +330,59 @@ function finishChoice() {
   pendingChoice=null
 }
 function cancelChoice(message='已取消，可重新连接') {
+  stopLookup()
   finishChoice()
   controls('idle')
   status('未连接',message)
   notice()
 }
-async function restore() {
-  if (!autoPending || document.hidden || mode!=='idle') return
+function stopLookup() {
+  clearTimeout(lookupTimer)
   autoPending=false
-  if (environment().issue || !$('autoConnect').checked) return
-  if (typeof navigator.bluetooth.getDevices!=='function') {
-    status('未连接','请点「连接戒指」授权，连接后自动采集')
+  lookupToken++
+}
+async function restore() {
+  if (!autoPending || document.hidden || (mode!=='idle' && mode!=='restore')) return
+  clearTimeout(lookupTimer)
+  autoPending=false
+  if (environment().issue || !$('autoConnect').checked || leaving) {
+    if (mode==='restore') cancelChoice(environment().issue || '已暂停查找')
     return
   }
-  const choice=pendingChoice={}
-  controls('restore')
-  status('自动连接','正在查找已授权的戒指')
-  const known=await authorizedRing(navigator,preference('device') || '')
-  if (pendingChoice!==choice) return
-  finishChoice()
-  controls('idle')
+  const token=++lookupToken, id=preference('device') || ''
+  lookupCount++
+  if (id) {
+    pendingChoice={}
+    controls('restore')
+  }
+  status('自动查找','正在查找已授权的戒指')
+  const known=await authorizedRing(navigator,id,reason=>{
+    if (lookupToken===token) lookupReason=reason
+  },lookupCount===1?1600:4500)
+  if (lookupToken!==token) return
   if (document.hidden || leaving) {autoPending=true;return}
   if (!known) {
-    status('未连接','请点「连接戒指」选择自己的 R99')
+    const retry=typeof navigator.bluetooth.getDevices==='function' &&
+      (id || lookupCount<3) && lookupReason!=='有多枚已授权的 R99'
+    if (retry) {
+      const seconds=[2,5,10,15][Math.min(3,lookupCount-1)]
+      autoPending=true
+      lookupTimer=setTimeout(restore,seconds*1000)
+      status('自动查找',lookupReason+'，'+seconds+' 秒后再查'+(id?'':'，也可点「连接戒指」'))
+    } else {
+      if (id) {finishChoice();controls('idle')}
+      status('未连接',lookupReason+'，请点「连接戒指」')
+    }
     return
   }
+  if (id) {finishChoice();controls('idle')}
   device=known
   put('deviceName',device.name?.trim() || 'R99 戒指')
   begin()
 }
 async function begin(oxygen=false, all=onApple(navigator), repick=false) {
   if (mode!=='idle') return
-  autoPending=false
+  stopLookup()
   const {issue,permission}=environment()
   if (issue) {notice(issue);refreshHelp();show('helpDialog');return}
   notice()
@@ -345,8 +423,7 @@ async function begin(oxygen=false, all=onApple(navigator), repick=false) {
     }
   }
   if (oxygen) {
-    put('oxygen','—')
-    put('measured','请戴稳戒指，最长等待 90 秒')
+    startMeasurement()
   } else {
     resetStats()
     lastFailure=''
@@ -362,7 +439,10 @@ on('connect',e=>{
   else if (pendingChoice) cancelChoice()
   else collector.stop()
 })
-on('measure',()=>begin(true))
+on('measure',()=>{
+  if (mode==='idle') begin(true)
+  else if (mode==='stream' && !measuring && collector.measureOnce()) startMeasurement()
+})
 on('help',()=>{refreshHelp();show('helpDialog')})
 on('allDevices',()=>{close('helpDialog');begin(false,true,true)})
 on('byName',()=>{close('helpDialog');begin(false,false,true)})
@@ -386,21 +466,39 @@ on('copy',async()=>{
     $('url').select()
   }
 })
-for (const id of ['filtered','raw','three','two']) on(id,()=>{
-  if (id==='raw'||id==='filtered') scope.filtered=id==='filtered'
-  else if (mode==='idle') scope.mask=id==='three'?7:5
+function opticsHint() {
+  const wanted=scope.mask===7?'三色':'双色'
+  const received=scope.traces.ppg.tag
+  const changing=mode==='stream' && received && received!==scope.mask
+  put('opticsHint',changing?'已选'+wanted+'，等待戒指切换。':
+    scope.mask===7?'绿光、红外和红光。连续出数 10 秒后开启三轴。':'绿光和红外。采集中可直接切换，波形会短暂停顿。')
+}
+function renderOptions() {
   for (const [name,val] of Object.entries({filtered:scope.filtered,raw:!scope.filtered,three:scope.mask===7,two:scope.mask===5}))
     $(name).setAttribute('aria-pressed',String(val))
+  opticsHint()
   scope.dirty=true
+}
+for (const id of ['filtered','raw','three','two']) on(id,()=>{
+  if (id==='raw'||id==='filtered') scope.filtered=id==='filtered'
+  else {
+    scope.mask=id==='three'?7:5
+    preference('optics',String(scope.mask))
+    collector.setMask(scope.mask)
+  }
+  renderOptions()
 })
 $('smooth').onchange=()=>{scope.smooth=$('smooth').checked;scope.dirty=true}
 $('autoConnect').onchange=()=>{
   const enabled=$('autoConnect').checked
   preference('auto',enabled?'on':'off')
   if (!enabled) {
-    if (mode==='restore') cancelChoice()
+    const waiting=autoPending || mode==='restore'
+    stopLookup()
+    if (waiting) cancelChoice('已关闭自动连接')
     preference('device',null)
   } else if (device?.id && batteryAt) preference('device',device.id)
+  else if (mode==='idle' && !device) {autoPending=true;lookupCount=0;restore()}
 }
 $('save').onchange=()=>{
   if (!$('save').checked) archive.finish()
@@ -430,10 +528,11 @@ document.addEventListener('visibilitychange',()=>{
 })
 window.addEventListener('pagehide',e=>{
   archive.flush()
-  if(!e.persisted) {leaving=true;finishChoice();collector.leavePage()}
+  if(!e.persisted) {leaving=true;stopLookup();finishChoice();collector.leavePage()}
 })
 function renderStats() {
   const now=Date.now()
+  if (measuringAt) put('measured','请保持静止 · 已测 '+Math.floor((now-measuringAt)/1000)+' 秒，最长 90 秒')
   if (pulseAt && now-scope.traces.ppg.end>2000) {pulseAt=0;put('bpm','—')}
   for(const k of ['ppg','acc']) put(k,mode==='stream'?scope.traces[k].rate(now):'—')
   put('elapsed',duration(lastAt-firstAt))
@@ -441,6 +540,8 @@ function renderStats() {
   if (!$('statsDialog').hasAttribute('open')) return
   const entries = {
     '采集时长':duration(lastAt-firstAt),
+    '授权查找':lookupReason+' · '+lookupCount+' 次',
+    '光学实收通道':({5:'绿光、红外',7:'绿光、红外、红光'})[scope.traces.ppg.tag] || '等待数据',
     '心率估算周期':'4 秒 · 绿光 PPG',
     '最近计算时间':pulseCheck?clock(pulseCheck):'—',
     '最近有效心率':pulseAt?clock(pulseAt):'—',
@@ -449,6 +550,8 @@ function renderStats() {
     '光学最大间隔':sums.gaps[0]?sums.gaps[0]+' ms':'—',
     '三轴最大间隔':sums.gaps[1]?sums.gaps[1]+' ms':'—',
     '已尝试重连':Math.max(0,connection-1)+' 次',
+    '浏览器报告蓝牙断开':sums.drops+' 次',
+    '重连后恢复收包':sums.restored+' 次',
     '采集中切到后台':sums.hidden+' 次',
     '网页计时延迟超过 1 秒':sums.pause?'最长 '+(sums.pause/1000).toFixed(1)+' 秒':'未记录',
     '采集时页面重载':interrupted?'检测到未结束的采集':'未记录',
@@ -466,7 +569,8 @@ function renderStats() {
     dl.children[i].lastChild.textContent=value
   })
   put('lastError',[sums.firstIssue?'首次异常 · '+sums.firstIssue:'',
-    lastFailure?'最近提示 · '+lastFailure:''].filter(Boolean).join('\n'))
+    lastFailure?'最近提示 · '+lastFailure:'',
+    sums.events.length?'\n最近连接事件\n'+sums.events.join('\n'):''].filter(Boolean).join('\n'))
 }
 on('diagnose',()=>{show('statsDialog');renderStats()})
 setInterval(()=>{if(!document.hidden)renderStats()},300)
@@ -544,6 +648,7 @@ async function files() {
 on('history',()=>{show('historyDialog');files()})
 plotLabel()
 controls('idle')
+renderOptions()
 status('未连接','连接后自动开始采集')
 notice(environment().issue || (interrupted?'上次采集未正常结束，页面已重新载入。请重新连接戒指。':''))
 restore()

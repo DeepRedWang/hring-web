@@ -218,17 +218,19 @@ class Session {
     if (!same(ack, [0])) throw new Error('戒指拒绝开启 ' + kind.toUpperCase())
   }
 
-  async stream(mask) {
+  async stream(mask, shouldSwitch = () => false) {
     this.state('配置中', '正在回读 PPG 和三轴采样率')
     await this.rate(2)
     await this.rate(0)
     this.restore = mask === 7
     await this.setOptics(mask)
     await this.delay(600)
+    if (shouldSwitch()) return
     await this.begin('ppg')
     this.state('等待数据', '已确认 100 Hz 设置，等待光学首包')
     const start = Date.now()
     while (!this.last.ppg) {
+      if (shouldSwitch()) return
       if (Date.now() - start > 12000) throw new Error('未收到光学首包')
       await this.delay(100)
     }
@@ -236,16 +238,19 @@ class Session {
       this.state('采集中', '三色 PPG 已到达，连续出数 10 秒后开启三轴')
       const first = this.last.ppg
       while (this.last.ppg - first < 10000) {
-        if (Date.now() - this.last.ppg >= 8000) throw new Error('三色 PPG 停包，可暂停后切换双色')
+        if (shouldSwitch()) return
+        if (Date.now() - this.last.ppg >= 8000) throw new Error('三色 PPG 停包，可直接切换双色')
         await this.delay(200)
       }
     }
+    if (shouldSwitch()) return
     await this.begin('acc')
     const joined = Date.now()
     this.state('采集中', '等待三轴首包')
     let both = false
     while (true) {
       await this.delay(350)
+      if (shouldSwitch()) return
       const now = Date.now()
       if (this.last.acc && !both) {
         both = true

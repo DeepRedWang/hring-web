@@ -44,8 +44,8 @@
   </section>
   <div id="notice" hidden role="status"></div>
   <div class="row" id="retryBar" hidden>
-    <span>正在自动重连。若一直找不到戒指，可点「停止采集」暂停重试，再查看「连接帮助」。</span>
-    <button id="freshDevice">重新选择戒指</button>
+    <span>正在自动重连，无需操作。若要连接其他戒指，可手动选择。</span>
+    <button id="freshDevice">手动选择</button>
   </div>
   <div class="layout">
     <section class="panel waves" id="waves">
@@ -77,7 +77,7 @@
         <h2><svg><use href="#tune"/></svg>采集设置</h2>
         <div class="row pref"><span>目标采样率</span><b>100 Hz</b></div>
         <div class="row pref"><span>光学通道</span><div class="segment"><button id="two" aria-pressed="true">双色</button><button id="three" aria-pressed="false">三色</button></div></div>
-        <p class="hint" id="opticsHint">默认绿光和红外。选择三色可增加红光，部分设备可能停包。</p>
+        <p class="hint" id="opticsHint" aria-live="polite">绿光和红外。采集中可直接切换，波形会短暂停顿。</p>
         <label class="row pref"><span>打开网页自动连接</span><input type="checkbox" role="switch" checked id="autoConnect"></label>
         <label class="row pref"><span>平滑滚动<small>缓冲 1.6 秒</small></span><input type="checkbox" role="switch" id="smooth"></label>
         <label class="row pref"><span>屏幕常亮</span><input type="checkbox" role="switch" id="awake"></label>
@@ -86,7 +86,7 @@
       </section>
       <section class="panel oxygen">
         <div class="row"><h2><svg><use href="#drop"/></svg>血氧饱和度</h2><div><strong id="oxygen">—</strong><small>%</small></div></div>
-        <p id="measured" class="hint">由戒指单次测量并返回结果，请保持静止</p>
+        <p id="measured" class="hint">由戒指单次测量。请保持静止，测完自动恢复原有波形采集。</p>
         <button id="measure">单次测量</button>
       </section>
     </aside>
@@ -107,13 +107,15 @@
   <p>如果其他手机也搜不到，试着将戒指放回充电座再取下。若每次都要这样才能再次发现，请记录「收包详情」中的首次异常，向厂商核实断线后恢复广播的条件。</p>
   <button id="allDevices" class="outline">显示全部蓝牙设备</button>
   <h3>采集与重连</h3>
-  <p>连接时核对 YC162R99 和固件 0.01，配置并回读 100 Hz。默认采集绿光、红外和三轴。三色模式会增加红光，光学持续出数 10 秒后启动三轴。前台断线会自动重试。退出网页前请先点「停止采集」，等到显示「已断开」。</p>
+  <p>连接时核对 YC162R99 和固件 0.01，配置并回读 100 Hz。采集中可以直接切换双色和三色，网页会短暂停采后自动恢复，并在本机记住选择。三色会增加红光，光学持续出数 10 秒后启动三轴。若频繁停包，建议切回双色。</p>
+  <p>看到「自动查找」或「等待重连」时无需操作。前者在查找浏览器授权记录，后者会自动重试蓝牙连接。退出网页前请点「停止采集」，等到显示「已断开」。</p>
   <p>首次使用请点「连接戒指」并选择自己的 R99。网页在本机记住通过核验的设备标识。浏览器允许时，下次打开会自动连接并采集。点「停止采集」可暂停，点「开始采集」可继续。</p>
   <p>若没有弹出蓝牙列表，点「取消」，检查系统蓝牙和 Bluefy 的蓝牙权限。可用下方按钮切换搜索范围。重连失败时可点「重新选择戒指」。</p>
   <button id="byName" class="outline">只查找 R99 戒指</button>
   <p>锁屏或切到后台时，系统可能暂停网页。常亮选项仅在采集期间尝试阻止自动熄屏，不保证后台运行。</p>
   <h3>查看与导出</h3>
-  <p>心率按绿光脉搏波的周期估算，约每 4 秒更新一次，最多使用最近 8 秒数据。收包间断、周期不清晰或信号太弱时显示横线。血氧来自戒指的单次测量，需先停止波形采集。</p>
+  <p>心率按绿光脉搏波的周期估算，约每 4 秒更新一次，最多使用最近 8 秒数据。收包间断、周期不清晰或信号太弱时显示横线。</p>
+  <p>血氧由戒指单次测量。采集中可点「暂停波形并测一次」，请保持静止，最长等 90 秒。戒指确认成功后显示百分比和时间，波形自动恢复。切换通道和测量血氧时会分段保存，停采期间不补点。</p>
   <p>滤波只影响光学显示，使用中值滤波和 0.5–6 Hz 带通。三轴时间轴按既往实测约 69 组/秒排列。记录保留每包实际接收时间及包内样本顺序。停止后在「本机记录」导出，切勿依赖浏览器长期保管数据。</p>
 </dialog>
 <dialog id="historyDialog" aria-labelledby="historyTitle">
@@ -125,7 +127,7 @@
 <dialog id="statsDialog" aria-labelledby="statsTitle">
   <div class="row"><h2 id="statsTitle">收包详情</h2><button class="close" aria-label="关闭"><svg><use href="#cross"/></svg></button></div>
   <dl id="stats"></dl>
-  <p>实收速率根据最近 10 秒内收到的完整数据包估算。超过 2 秒未收到数据时显示横线。跳号按每路相邻包的序号统计，实际间断不会补点。电量在稳定采集时约每分钟查询一次。</p>
+  <p>速率按最近 10 秒的收包情况估算。超过 2 秒没数据会显示横线。两路都停包超过 8 秒或单路停包超过 12 秒时会检查连接。若两路持续停包，会先尝试恢复订阅。电量在稳定采集时约每分钟查询一次。</p>
   <p id="lastError"></p>
   <button id="selectAgain" class="outline">重新选择戒指</button>
 </dialog>

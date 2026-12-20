@@ -59,19 +59,30 @@ export function onApple(nav) {
 
 // Only use handles that the browser returns as already authorized. A missing
 // saved ID must never silently switch the user to a different ring.
-export async function authorizedRing(nav, id='') {
+export async function authorizedRing(nav, id='', report=()=>{}, timeout=1600) {
   const bt=nav?.bluetooth
-  if (typeof bt?.getDevices!=='function') return null
+  if (typeof bt?.getDevices!=='function') {
+    report('浏览器未提供授权列表')
+    return null
+  }
   try {
-    const allowed=await limit(bt.getDevices(),1600,'读取已授权设备超时')
-    if (!Array.isArray(allowed)) return null
+    const allowed=await limit(bt.getDevices(),timeout,'读取已授权设备超时')
+    if (!Array.isArray(allowed)) {report('浏览器未返回设备列表');return null}
     const rings=allowed.filter(d=>d?.id && !deviceProblem(d))
-    if (id) return rings.find(d=>d.id===id) || null
+    if (id) {
+      const known=rings.find(d=>d.id===id)
+      report(known?'已取回上次授权的戒指':'未取回上次授权的戒指')
+      return known || null
+    }
     // Upgrade from pages that did not persist a device ID. Require one
     // unambiguous, named R99 in the browser's existing grants.
     const named=rings.filter(d=>d.name?.trim())
+    report(named.length>1?'有多枚已授权的 R99':named.length?'已有一枚已授权的 R99':'未找到已授权的 R99')
     return named.length===1?named[0]:null
-  } catch (_) {return null}
+  } catch (e) {
+    report(e?.message==='读取已授权设备超时'?e.message:'无法读取已授权设备')
+    return null
+  }
 }
 
 // A timed-out native connect may complete after its JS session was disposed.
@@ -301,6 +312,7 @@ class BrowserSession extends Session {
     }
     this.check()
     if (!resumed()) throw Error(reason+'，未收到蓝牙断开事件')
+    this.recovered?.()
     this.state('采集中','光学与三轴已恢复，沿用当前连接')
   }
   async command(op,payload) {
@@ -327,8 +339,8 @@ class BrowserSession extends Session {
       this.api.stage('等待'+label+'首包')
       this.state('等待数据',(n?'已重启通道，':'已确认 100 Hz，')+'等待'+label+'首包')
       const start=Date.now()
-      while (!this.last[kind] && Date.now()-start<6000) await this.delay(100)
-      if (this.last[kind]) return
+      while (!this.last[kind] && !this.changeRequested() && Date.now()-start<6000) await this.delay(100)
+      if (this.last[kind] || this.changeRequested()) return
       if (n) throw Error('重启后仍未收到'+label+'数据')
       this.state('恢复中',label+'没有出数，正在单独重启该通道')
       const ack=await this.command(0x030b,[0,optical?4:2])
@@ -349,9 +361,55 @@ class BrowserSession extends Session {
       }
     }
   }
+  changeRequested() {
+    return this.mask!==this.requestedMask || this.measureRequested
+  }
+  async interleavedMeasurement() {
+    // Use the same standalone firmware test as an idle measurement. Waveform
+    // channels have already acknowledged stop. Do not mix their notifications.
+    if (this.restore) {
+      await this.setOptics(5)
+      this.restore=false
+      await this.delay(600)
+    }
+    let reading
+    try { reading=await this.measure() }
+    catch (e) {
+      this.check()
+      // An unconfirmed test still needs the normal stop/close path. A failed
+      // terminal event has already ended the test and permits a clean restart.
+      if (!this.test?.done || this.uncertain) throw e
+      this.measureFailed?.(e.message)
+    }
+    this.check()
+    this.test=null
+    this.measureRequested=false
+    if (reading) this.measured?.(reading)
+    await this.delay(300)
+    this.parsers[STREAM]=new Frames()
+    this.state('配置中','血氧测量已结束，正在恢复波形')
+  }
   async stream(mask) {
-    this.mask=mask
-    return super.stream(mask)
+    this.requestedMask=mask
+    // Mode changes run in this same serialized loop, never directly from a tap.
+    for (;;) {
+      this.mask=this.requestedMask
+      await super.stream(this.mask,()=>this.changeRequested())
+      this.check()
+      this.state('切换中',this.measureRequested?'正在暂停波形，准备测量血氧':'正在停采并切换光学通道')
+      while (this.active.length) {
+        const kind=this.active[this.active.length-1]
+        const ack=await this.command(0x030b,[0,kind==='ppg'?4:2])
+        if (ack.length!==1 || ack[0]!==0) throw Error('切换通道时停止采集未获确认')
+        this.active.pop()
+      }
+      await super.delay(300)
+      this.last={}
+      this.parsers[STREAM]=new Frames()
+      this.switched?.()
+      if (this.measureRequested) await this.interleavedMeasurement()
+      // Stopping ACC can reset its rate. The next pass reads both rates back.
+    }
   }
 }
 
@@ -375,6 +433,18 @@ export class Collector {
     this.stopping = false
     await this.attempt()
   }
+  setMask(mask) {
+    if (mask!==5 && mask!==7) return
+    this.mask=mask
+    if (this.active && !this.oxygen && !this.stopping)
+      this.active.requestedMask=mask
+  }
+  measureOnce() {
+    const s=this.active
+    if (!s?.ready || this.oxygen || this.stopping || s.ending || s.lost || s.measureRequested) return false
+    s.measureRequested=true
+    return true
+  }
   async attempt() {
     const h = this.hooks
     let handshake=false
@@ -389,6 +459,10 @@ export class Collector {
     }, (packet,at) => h.sample(packet,at), (v,t) => h.battery(v,t))
     s.paused=ms=>h.paused?.(ms)
     s.incident=reason=>h.incident?.(reason)
+    s.recovered=()=>h.recovered?.()
+    s.switched=()=>h.switched?.()
+    s.measured=reading=>h.oxygen(reading)
+    s.measureFailed=message=>h.measureFailed?.(message)
     h.attempt(this.retries)
     let message = '', retry = false
     try {
@@ -396,6 +470,7 @@ export class Collector {
       s.check()
       this.device=radio.device
       handshake=true
+      s.ready=true
       h.verified?.(this.device)
       if (this.oxygen) {
         const reading = await s.measure()
@@ -407,7 +482,7 @@ export class Collector {
       if (!this.stopping) {
         message = (handshake?'':radio.step+' · ')+(radio.dropped?'浏览器报告蓝牙断开':readable(e))
         retry = !this.oxygen && !e.permanent && !e.auth
-        h.problem?.(message, !handshake)
+        h.problem?.(message, !handshake, !!radio.dropped)
       }
     } finally {
       let clean = false

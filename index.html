@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f4f7f8">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; media-src 'none'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>HRing · 实时波形</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="mark.svg">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+<symbol id="bt" viewBox="0 0 24 24"><path d="M6 6l12 11-6 5V2l6 5L6 18"/></symbol>
+<symbol id="book" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 2.6 6.4M3 5.5V12h6M12 7v5l3.6 2"/></symbol>
+<symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.4"/><path d="M9 9a3 3 0 1 1 4.7 2.48C12.6 12.2 12 12.5 12 14m0 3h.01"/></symbol>
+<symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+<symbol id="battery" viewBox="0 0 24 24"><rect x="1" y="6.8" width="18.6" height="10.4" rx="2"/><path d="M22 10.5v3"/></symbol>
+<symbol id="pulse" viewBox="0 0 24 24"><path d="M1 12h5.4L10 3l4.6 18 3.2-9H23"/></symbol>
+<symbol id="heart" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 21C10 19 2 14.1 2 8.3A5.6 5.6 0 0 1 12 5a5.6 5.6 0 0 1 10 3.3C22 14 14 19 12 21Z"/></symbol>
+<symbol id="tune" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></symbol>
+<symbol id="drop" viewBox="0 0 24 24"><path d="M12 2C9 6 4.8 10.4 4.8 14.5a7.2 7.2 0 0 0 14.4 0C19.2 10.4 15 6 12 2Z"/><path d="M8.6 14.5c0 1.8 1.25 3.25 3 3.55"/></symbol>
+<symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></symbol>
+<symbol id="shield" viewBox="0 0 24 24"><path d="M12 2.5 20 6v5c0 5.5-4.4 9.2-8 10.6C8.4 20.2 4 16.5 4 11V6Z"/><path d="m8.5 11.9 2.3 2.3 4.7-4.8"/></symbol>
+<symbol id="download" viewBox="0 0 24 24"><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M12 3v12m-5-5 5 5 5-5"/></symbol>
+<symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/></symbol>
+<symbol id="more" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+</svg>
+<header><div class="wrap topline">
+  <div class="brand"><img src="mark.svg" alt="">HRing</div>
+  <nav><button id="history"><svg><use href="#book"/></svg>本机记录</button><button id="help" aria-label="连接帮助"><svg><use href="#info"/></svg><span>连接帮助</span></button></nav>
+</div></header>
+<main class="wrap">
+  <section class="device">
+    <img src="ring.svg" class="ring" alt="黑色智能戒指">
+    <div class="deviceinfo">
+      <div class="line"><h1 id="deviceName">R99 戒指</h1><span class="badge" id="status">未连接</span></div>
+      <div class="subline"><span title="戒指电量" id="batteryBox"><svg><use href="#battery"/></svg><b id="power">—%</b></span><span id="detail" aria-live="polite">选择戒指后自动开始采集</span></div>
+    </div>
+    <button class="primary" id="connect" disabled><svg><use id="connectIcon" href="#bt"/></svg><span id="connectText">连接戒指</span></button>
+  </section>
+  <div id="notice" hidden role="status"></div>
+  <div class="layout">
+    <section class="panel waves" id="waves">
+      <div class="row wavehead">
+        <div class="line"><h2><svg><use href="#pulse"/></svg><span id="plotTitle">波形预览</span></h2><span id="window">10 秒</span></div>
+        <div class="line options">
+          <div class="segment" aria-label="光学波形显示"><button id="filtered" aria-pressed="true">滤波</button><button id="raw" aria-pressed="false">原始</button></div>
+          <button id="expandPlot" aria-label="放大波形" title="放大波形"><svg><use id="expandIcon" href="#expand"/></svg></button>
+        </div>
+      </div>
+      <div class="metrics">
+        <div class="pulse" title="绿光估算，每 4 秒更新"><span><svg><use href="#heart"/></svg><b id="pulseLabel">心率估算</b></span><strong id="bpm">—</strong><small>bpm</small></div>
+        <div><span>PPG 实收</span><strong id="ppg">—</strong><small>Hz</small></div>
+        <div><span>三轴实收</span><strong id="acc">—</strong><small>Hz</small></div>
+        <div><span>采集时长</span><strong id="elapsed">00:00:00</strong></div>
+      </div>
+      <div id="scope">
+        <canvas aria-label="十秒波形图，依次为绿光、红外、红光、三轴加速度" id="canvas"></canvas>
+        <div class="caption g"><i></i>绿光</div>
+        <div class="caption ir"><i></i>红外</div>
+        <div class="caption r"><i></i>红光</div>
+        <div class="caption motion">三轴 <em>X</em><em>Y</em><em>Z</em></div>
+        <span class="channel" id="v0"></span><span class="channel" id="v1"></span><span class="channel" id="v2"></span><span class="channel" id="v3"></span>
+      </div>
+      <div class="row readout"><span><svg><use href="#clock"/></svg><span id="arrival">连接后显示实时数据</span></span><button id="diagnose">收包详情</button></div>
+    </section>
+    <aside>
+      <section class="panel settings">
+        <h2><svg><use href="#tune"/></svg>采集设置</h2>
+        <div class="row pref"><span>目标采样率</span><b>100 Hz</b></div>
+        <div class="row pref"><span>光学通道</span><div class="segment"><button id="three" aria-pressed="true">三色</button><button id="two" aria-pressed="false">双色</button></div></div>
+        <label class="row pref"><span>平滑滚动<small>缓冲 1.6 秒</small></span><input type="checkbox" role="switch" id="smooth"></label>
+        <label class="row pref"><span>屏幕常亮</span><input type="checkbox" role="switch" id="awake"></label>
+        <label class="row pref"><span>自动保存<small>仅本机</small></span><input type="checkbox" role="switch" checked id="save"></label>
+        <p class="hint" id="saving">原始数据每 10 分钟分为一份 CSV</p>
+      </section>
+      <section class="panel oxygen">
+        <div class="row"><h2><svg><use href="#drop"/></svg>血氧饱和度</h2><div><strong id="oxygen">—</strong><small>%</small></div></div>
+        <p id="measured" class="hint">由戒指单次测量并返回结果，请保持静止</p>
+        <button id="measure">单次测量</button>
+      </section>
+    </aside>
+  </div>
+  <footer><span><svg><use href="#shield"/></svg>波形仅在本机处理</span><span>仅供研究使用，不作医疗判断</span></footer>
+</main>
+<dialog id="helpDialog" aria-labelledby="helpTitle">
+  <div class="row"><h2 id="helpTitle">连接帮助</h2><button class="close" aria-label="关闭"><svg><use href="#cross"/></svg></button></div>
+  <h3>在 iPhone 上使用</h3>
+  <p>安装 <a href="https://apps.apple.com/cn/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noreferrer">Bluefy</a>，把本页地址粘贴到它的地址栏中。允许 Bluefy 使用蓝牙，保持页面在前台。Windows 可用 Chrome 或 Edge。</p>
+  <button class="outline" id="copy">复制本页地址</button><input id="url" aria-label="本页地址" readonly hidden>
+  <h3>找不到 R99 戒指？</h3>
+  <p>取下充电座并戴好戒指。先暂停电脑采集和微信小程序，断开原厂 App。把戒指靠近手机，再点击「连接戒指」。如果列表为空，可展开所有蓝牙设备，核对 R99 名称后的编号再选择。</p>
+  <button id="allDevices" class="outline">显示全部蓝牙设备</button>
+  <h3>采集与重连</h3>
+  <p>连接时核对 YC162R99 和固件 0.01，配置并回读 100 Hz。三色光学连续出数 10 秒后启动三轴。三轴常成批到达，蓝牙不稳可停止后切换双色。前台断线会自动重试。</p>
+  <p>锁屏或切到后台时，系统可能暂停网页。常亮选项仅在采集期间尝试阻止自动熄屏，不保证后台运行。</p>
+  <h3>查看与导出</h3>
+  <p>心率按绿光脉搏波的周期估算，约每 4 秒更新一次，最多使用最近 8 秒数据。收包间断、周期不清晰或信号太弱时显示横线。血氧来自戒指的单次测量，需先停止波形采集。</p>
+  <p>滤波只影响光学显示，使用中值滤波和 0.5–6 Hz 带通。三轴时间轴按既往实测约 69 组/秒排列。记录保留每包实际接收时间及包内样本顺序。停止后在「本机记录」导出，切勿依赖浏览器长期保管数据。</p>
+</dialog>
+<dialog id="historyDialog" aria-labelledby="historyTitle">
+  <div class="row"><h2 id="historyTitle">本机记录</h2><button class="close" aria-label="关闭"><svg><use href="#cross"/></svg></button></div>
+  <p>每份最多 10 分钟。CSV 包含未滤波的数值、收包时间戳、序号和包内行号。心率估算和单次血氧各自单独记行。清除网站数据可能导致记录丢失。</p>
+  <div id="files"></div>
+  <p role="status" id="fileMessage"></p>
+</dialog>
+<dialog id="statsDialog" aria-labelledby="statsTitle">
+  <div class="row"><h2 id="statsTitle">收包详情</h2><button class="close" aria-label="关闭"><svg><use href="#cross"/></svg></button></div>
+  <dl id="stats"></dl>
+  <p>实收速率根据最近 10 秒内收到的完整数据包估算。超过 2 秒未收到数据时显示横线。跳号按每路相邻包的序号统计，实际间断不会补点。电量在稳定采集时约每分钟查询一次。</p>
+  <p id="lastError"></p>
+  <button id="selectAgain" class="outline">重新选择戒指</button>
+</dialog>
+<noscript>请开启 JavaScript 后使用蓝牙采集。</noscript>
+<script type="module" src="./app.js"></script>
+</body></html>

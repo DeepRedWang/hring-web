@@ -1,4 +1,4 @@
-import { NAME, SERVICE, COMMAND, STREAM } from './protocol.js'
+import { NAME, SERVICE, COMMAND, STREAM, Frames } from './protocol.js'
 import { Session } from './ring.js'
 
 // Feature detection is definitive. The reported OS is used only for instructions.
@@ -37,31 +37,64 @@ export function deviceProblem(device) {
 }
 
 function readable(e) {
+  if (typeof e==='string' && e.trim()) return e.slice(0,140)
+  if (!e) return '浏览器未返回错误详情'
   if (e.name === 'NotFoundError') return '没有找到匹配的蓝牙服务或特征，请重新选择 R99 戒指'
   if (e.name === 'SecurityError' || e.name === 'NotAllowedError') return '请在系统设置和浏览器中允许蓝牙访问'
   if (e.name === 'NetworkError') return '蓝牙通信中断，请靠近戒指并断开其他采集端'
-  return e.message || '蓝牙通信失败'
+  return e.message || e.description || e.name || (e.code!=null?'蓝牙错误 '+e.code:'浏览器未返回错误详情')
+}
+
+const pause = ms=>new Promise(resolve=>setTimeout(resolve,ms))
+function limit(promise, ms, message) {
+  let timer
+  return Promise.race([promise,new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(Error(message)),ms)
+  })]).finally(()=>clearTimeout(timer))
+}
+function onApple(nav) {
+  return /Bluefy|iPhone|iPad|iPod/i.test(nav?.userAgent || '') ||
+    (/Macintosh/i.test(nav?.userAgent || '') && nav.maxTouchPoints>1)
+}
+
+// Re-resolve only a previously authorized device. Never auto-select by name.
+async function knownDevice(nav, previous) {
+  if (!previous.id || typeof nav?.bluetooth?.getDevices!=='function') return previous
+  try {
+    const allowed=await limit(nav.bluetooth.getDevices(),1300,'设备列表超时')
+    return allowed.find(d=>d.id===previous.id && !deviceProblem(d)) || previous
+  } catch (_) {return previous}
 }
 
 // One adapter per attempt. Never keep services or characteristics across reconnects.
 export class WebGatt {
-  constructor(device) {
+  constructor(device, {nav=globalThis.navigator, retry=false, progress=()=>{}}={}) {
     this.device = device
+    this.nav=nav
+    this.retry=retry
+    this.apple=onApple(nav)
+    this.progress=progress
+    this.step='建立蓝牙连接'
     this.id = device.id || NAME
     this.subs = []
     this.chars = new Map()
     this.closed = false
     this.onDisconnect = () => {
+      this.dropped=true
       if (!this.closed) this.lost?.({deviceId:this.id, connected:false})
     }
   }
+  stage(name) {
+    this.step=name
+    this.progress(name)
+  }
   invoke(o, fn) {
     const fail = error => {
-      const denied = ['NotAllowedError','SecurityError'].includes(error.name)
+      const denied = ['NotAllowedError','SecurityError'].includes(error?.name)
       o.fail({errCode:denied ? 103 : 0, errMsg:readable(error)})
     }
     Promise.resolve().then(() => {
-      if (this.closed) throw Error('本次连接已关闭')
+      if (this.closed || this.dropped) throw Error('本次连接已关闭')
       return fn()
     }).then(o.success, fail)
   }
@@ -80,14 +113,22 @@ export class WebGatt {
   stopBluetoothDevicesDiscovery(o) { o.success({}) }
   createBLEConnection(o) {
     this.invoke(o, async () => {
+      if (this.retry) {
+        this.stage('重新获取已授权设备')
+        this.device=await knownDevice(this.nav,this.device)
+      }
+      if (this.closed) return
+      this.stage('建立蓝牙连接')
       this.device.addEventListener('gattserverdisconnected',this.onDisconnect)
       const server = await this.device.gatt.connect()
-      if (this.closed) return
-      this.server = server || this.device.gatt
+      if (this.closed || this.dropped) throw Error('连接已中断')
+      this.server = typeof server?.getPrimaryService==='function' ? server : this.device.gatt
+      if (this.apple) await pause(this.retry?650:320)
     })
   }
   getBLEDeviceServices(o) {
     this.invoke(o, async () => {
+      this.stage('查找戒指服务')
       this.service = await this.server.getPrimaryService(SERVICE)
       return { services:this.service ? [{uuid:SERVICE}] : [] }
     })
@@ -96,7 +137,8 @@ export class WebGatt {
     this.invoke(o, async () => {
       const characteristics = []
       for (const uuid of [COMMAND, STREAM]) {
-        if (this.closed) break
+        if (this.closed || this.dropped) throw Error('连接已中断')
+        this.stage(uuid===COMMAND?'查找控制通道':'查找波形通道')
         const c = await this.service.getCharacteristic(uuid)
         this.chars.set(uuid,c)
         characteristics.push({ uuid, properties:{ write:!!(c.writeValueWithResponse || c.writeValue) } })
@@ -106,10 +148,11 @@ export class WebGatt {
   }
   notifyBLECharacteristicValueChange(o) {
     this.invoke(o, async () => {
+      this.stage(o.characteristicId===COMMAND?'订阅控制应答':'订阅波形数据')
       const c = this.chars.get(o.characteristicId)
       const handler = ev => {
         const v = ev.target?.value ?? c.value
-        if (this.closed || !v) return
+        if (this.closed || this.dropped || !v) return
         // Bluefy and Chromium may give views into a larger buffer.
         const bytes = ArrayBuffer.isView(v)
           ? new Uint8Array(v.buffer,v.byteOffset,v.byteLength) : new Uint8Array(v)
@@ -118,11 +161,35 @@ export class WebGatt {
       }
       c.addEventListener('characteristicvaluechanged',handler)
       this.subs.push([c,handler])
-      await c.startNotifications()
+      try { await c.startNotifications() }
+      catch (e) {
+        // A stale native subscription may reject the new registration. Limit
+        // the retry to a live iOS link, never retry a permission denial.
+        if (!this.apple || !this.retry || this.dropped || this.closed ||
+            this.device.gatt.connected===false || !c.stopNotifications ||
+            ['NotAllowedError','SecurityError'].includes(e?.name)) throw e
+        await this.renew(o.characteristicId)
+      }
+      if (this.apple) await pause(160)
     })
+  }
+  async renew(uuid) {
+    const c=this.chars.get(uuid)
+    this.stage(uuid===COMMAND?'恢复控制应答订阅':'恢复波形订阅')
+    if (!c || this.closed || this.dropped) throw Error('连接已中断')
+    if (typeof c.stopNotifications==='function') {
+      await limit(Promise.resolve(c.stopNotifications()),1800,'关闭旧订阅超时')
+      await pause(180)
+    }
+    if (this.closed || this.dropped) throw Error('连接已中断')
+    await limit(Promise.resolve(c.startNotifications()),2500,'重新订阅超时')
+    await pause(this.apple?450:200)
   }
   writeBLECharacteristicValue(o) {
     this.invoke(o, async () => {
+      const op=new DataView(o.value).getUint16(0)
+      this.stage(({0x0200:'读取电量和固件',0x0203:'核对型号',0x030a:'读取采样率',
+        0x03f8:'设置采样率',0x03f9:'设置光学通道',0x030b:'控制波形推流',0x032f:'控制血氧测量'})[op] || '写入蓝牙指令')
       const c = this.chars.get(COMMAND)
       // Do not split the 22-byte optical command or resend a possibly accepted write.
       if (typeof c.writeValueWithResponse === 'function') {
@@ -139,19 +206,96 @@ export class WebGatt {
   dispose() {
     if (this.closed) return
     this.closed = true
-    this.device.removeEventListener('gattserverdisconnected',this.onDisconnect)
-    for (const [c,fn] of this.subs) c.removeEventListener('characteristicvaluechanged',fn)
+    try { this.device.removeEventListener('gattserverdisconnected',this.onDisconnect) } catch (_) {}
+    for (const [c,fn] of this.subs) {
+      try { c.removeEventListener('characteristicvaluechanged',fn) } catch (_) {}
+    }
     this.subs.length = 0
     this.chars.clear()
-    try { this.device.gatt.disconnect() } catch (_) {}
+    if (!this.dropped && this.device.gatt.connected!==false) {
+      try { Promise.resolve(this.device.gatt.disconnect()).catch(()=>{}) } catch (_) {}
+    }
   }
-  closeBLEConnection(o) { this.dispose(); o.success({}) }
+  async closeBLEConnection(o) {
+    // Bluefy can retain native notification state across a manual disconnect.
+    // Unsubscribe in reverse order while the link is alive. Never write on a lost link.
+    try {
+      for (const [c] of this.subs.slice().reverse()) {
+        if (this.dropped || this.closed || this.device.gatt.connected===false) break
+        if (typeof c.stopNotifications==='function')
+          await limit(Promise.resolve(c.stopNotifications()),550,'退订超时')
+      }
+    } catch (_) {
+      // A hung ATT operation must not block a new user selection.
+    } finally {
+      this.dispose()
+      if (this.apple) await pause(350)
+      o.success({})
+    }
+  }
   closeBluetoothAdapter(o) { this.dispose(); o.success({}) }
 }
 
+// Web-only recovery. Reissue read-only identity requests once when the GATT
+// write completed but the reply notification never arrived. Configuration
+// commands still require the model and firmware checks in Session.connect().
+class BrowserSession extends Session {
+  async command(op,payload) {
+    try {
+      return await super.command(op,payload)
+    } catch(e) {
+      if ((op!==0x0200 && op!==0x0203) || this.active.length || this.ending ||
+          this.test || !this.connected || e.message!==op.toString(16)+' 未应答') throw e
+      this.check()
+      this.state('恢复中','未收到设备信息，正在重新订阅控制应答')
+      this.parsers[COMMAND]=new Frames()
+      await this.api.renew(COMMAND)
+      this.check()
+      const data=await super.command(op,payload)
+      this.uncertain=false
+      return data
+    }
+  }
+  async begin(kind) {
+    const optical=kind==='ppg', label=optical?'光学':'三轴'
+    for (let n=0;n<2;n++) {
+      this.check()
+      await super.begin(kind)
+      this.api.stage('等待'+label+'首包')
+      this.state('等待数据',(n?'已重启通道，':'已确认 100 Hz，')+'等待'+label+'首包')
+      const start=Date.now()
+      while (!this.last[kind] && Date.now()-start<6000) await this.delay(100)
+      if (this.last[kind]) return
+      if (n) throw Error('重启后仍未收到'+label+'数据')
+      this.state('恢复中',label+'没有出数，正在单独重启该通道')
+      const ack=await this.command(0x030b,[0,optical?4:2])
+      if (ack.length!==1 || ack[0]!==0) throw Error(label+'通道停止未确认')
+      this.active=this.active.filter(k=>k!==kind)
+      delete this.last[kind]
+      await this.delay(250)
+      if (optical) {
+        this.parsers[STREAM]=new Frames()
+        await this.api.renew(STREAM)
+        this.check()
+        await this.rate(0)
+        await this.setOptics(this.mask)
+        await this.delay(600)
+      } else {
+        // Firmware 0.01 resets ACC to 12.5 Hz on stop. Do not disturb live PPG.
+        await this.rate(2)
+      }
+    }
+  }
+  async stream(mask) {
+    this.mask=mask
+    return super.stream(mask)
+  }
+}
+
 export class Collector {
-  constructor(hooks) {
+  constructor(hooks, nav=globalThis.navigator) {
     this.hooks = hooks
+    this.nav=nav
     this.active = null
     this.retry = null
     this.device = null
@@ -169,8 +313,15 @@ export class Collector {
     await this.attempt()
   }
   async attempt() {
-    const h = this.hooks, radio = new WebGatt(this.device)
-    const s = this.active = new Session(radio, (title,detail) => {
+    const h = this.hooks
+    let handshake=false
+    const radio = new WebGatt(this.device,{
+      nav:this.nav,retry:this.retries>0,
+      progress:stage=>{
+        if (!this.stopping && !handshake) h.state('连接中',stage)
+      }
+    })
+    const s = this.active = new BrowserSession(radio, (title,detail) => {
       if (!this.stopping) h.state(title,detail)
     }, (packet,at) => h.sample(packet,at), (v,t) => h.battery(v,t))
     h.attempt(this.retries)
@@ -178,6 +329,8 @@ export class Collector {
     try {
       await s.connect()
       s.check()
+      this.device=radio.device
+      handshake=true
       if (this.oxygen) {
         const reading = await s.measure()
         s.check()
@@ -186,8 +339,9 @@ export class Collector {
       } else await s.stream(this.mask)
     } catch (e) {
       if (!this.stopping) {
-        message = e.message || '蓝牙连接失败'
+        message = (handshake?'':radio.step+' · ')+readable(e)
         retry = !this.oxygen && !e.permanent && !e.auth
+        h.problem?.(message, !handshake)
       }
     } finally {
       let clean = false
@@ -198,6 +352,7 @@ export class Collector {
         const seconds = [3,5,8,12][Math.min(3,this.retries++)]
         this.retry = setTimeout(() => { this.retry = null; this.attempt() }, seconds*1000)
         h.state('等待重连',message + '，' + seconds + ' 秒后重试')
+        h.reselect?.(true)
       } else h.end(message || (clean ? '已断开连接，可重新开始采集' : '已断开，未收到完整停采确认'))
     }
   }

@@ -1,4 +1,4 @@
-import {Collector, pickDevice, deviceProblem, browserGuide} from './bluetooth.js?v=2'
+import {Collector, pickDevice, deviceProblem, browserGuide} from './bluetooth.js?v=3'
 import {Scope} from './chart.js'
 import {Archive} from './store.js'
 import {estimatePulse, UPDATE_MS} from './pulse.js'
@@ -46,6 +46,7 @@ document.querySelectorAll('dialog').forEach(d=>{
 const scope = new Scope()
 let mode = 'idle', device=null, batteryAt=0, currentLock=null, waking=false, savedError=''
 let lastFailure='', firstAt=0, lastAt=0, connection=0, archiveReady=false
+let needFresh=false
 let sums = {}
 let pulseTimer, pulseAt=0, pulseCheck=0
 function stopPulse() {
@@ -161,6 +162,7 @@ function battery(v, at=0) {
 }
 const collector = new Collector({
   attempt(retries) {
+    $('retryBar').hidden=true
     stopPulse()
     connection=retries+1
     sums.previous=[null,null]
@@ -170,6 +172,11 @@ const collector = new Collector({
   },
   state:status,
   battery,
+  problem(message,early) {
+    lastFailure=clock(Date.now())+' · '+message
+    if (early) needFresh=true
+  },
+  reselect(active) { $('retryBar').hidden=!active },
   sample(wave,at) {
     const i=wave.kind==='ppg'?0:1
     if (!firstAt) firstAt=at
@@ -190,6 +197,8 @@ const collector = new Collector({
   },
   end(message) {
     stopPulse()
+    $('retryBar').hidden=true
+    if (needFresh || environment().platform==='iPhone / iPad' || /Bluefy/i.test(navigator.userAgent)) device=null
     const clean = message.startsWith('已断开') || message.startsWith('已暂停') || message.startsWith('戒指已确认')
     if (mode==='oxygen' && $('oxygen').textContent==='—') put('measured','本次未获得有效结果')
     archive.finish().then(saving)
@@ -213,6 +222,7 @@ async function begin(oxygen=false, all=false, repick=false) {
       const problem=deviceProblem(chosen)
       if (problem) throw Error(problem)
       device=chosen
+      needFresh=false
       put('deviceName',chosen.name?.trim() || 'R99 戒指')
     } catch (error) {
       const cancelled=error.name==='NotFoundError' || error.name==='AbortError'
@@ -240,6 +250,13 @@ on('measure',()=>begin(true))
 on('help',()=>{refreshHelp();show('helpDialog')})
 on('allDevices',()=>{close('helpDialog');begin(false,true,true)})
 on('selectAgain',()=>{close('statsDialog');begin(false,false,true)})
+on('freshDevice',()=>{
+  if (!collector.retry) return
+  // Cancel the old timer synchronously so requestDevice keeps the user gesture.
+  collector.stop()
+  device=null
+  begin(false,false,true)
+})
 on('copy',async()=>{
   const url=location.origin+location.pathname
   try {

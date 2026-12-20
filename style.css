@@ -41,6 +41,9 @@ h1{font-size:1.875rem;line-height:1.25;letter-spacing:-.75px;font-weight:650;whi
 .primary.stop:hover:not(:disabled){background:#fff0ef;color:#aa343c}
 #notice,.bad{color:#894914;background:#fff5e4}
 #notice{padding:12px 16px;border:1px solid #f1dfbf;border-radius:12px;margin:0 0 16px;font-size:.92rem}
+#retryBar{gap:12px;font-size:.875rem;margin:0 0 14px;padding:9px 12px;border:1px solid #c0e9df;border-radius:12px;background:#edfaf6;color:#135649}
+#retryBar button{background:var(--green);color:white;min-height:40px;padding:0 12px}
+#lastError,#detail{overflow-wrap:anywhere}
 .layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px;align-items:stretch}
 .panel,dialog{background:white;border:1px solid var(--edge);border-radius:20px;box-shadow:0 3px 8px rgba(18,44,64,.025)}
 .panel{padding:23px 24px;min-width:0}

@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; media-src 'none'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>HRing · 实时波形</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=3">
 <link rel="icon" href="mark.svg">
 </head>
 <body>
@@ -42,6 +42,10 @@
     <button class="primary" id="connect" disabled><svg><use id="connectIcon" href="#bt"/></svg><span id="connectText">连接戒指</span></button>
   </section>
   <div id="notice" hidden role="status"></div>
+  <div class="row" id="retryBar" hidden>
+    <span>正在自动重连。若仍无电量，可重新扫描戒指。</span>
+    <button id="freshDevice">重新选择戒指</button>
+  </div>
   <div class="layout">
     <section class="panel waves" id="waves">
       <div class="row wavehead">
@@ -99,6 +103,7 @@
   <button id="allDevices" class="outline">显示全部蓝牙设备</button>
   <h3>采集与重连</h3>
   <p>连接时核对 YC162R99 和固件 0.01，配置并回读 100 Hz。三色光学连续出数 10 秒后启动三轴。三轴常成批到达，蓝牙不稳可停止后切换双色。前台断线会自动重试。</p>
+  <p>在 Bluefy 中手动停止后，再次连接会重新弹出设备列表。若重连时电量一直为横线，可在重试间隔点击「重新选择戒指」。若仍然失败，可在「收包详情」查看失败步骤。</p>
   <p>锁屏或切到后台时，系统可能暂停网页。常亮选项仅在采集期间尝试阻止自动熄屏，不保证后台运行。</p>
   <h3>查看与导出</h3>
   <p>心率按绿光脉搏波的周期估算，约每 4 秒更新一次，最多使用最近 8 秒数据。收包间断、周期不清晰或信号太弱时显示横线。血氧来自戒指的单次测量，需先停止波形采集。</p>
@@ -115,8 +120,9 @@
   <dl id="stats"></dl>
   <p>实收速率根据最近 10 秒内收到的完整数据包估算。超过 2 秒未收到数据时显示横线。跳号按每路相邻包的序号统计，实际间断不会补点。电量在稳定采集时约每分钟查询一次。</p>
   <p id="lastError"></p>
+  <p class="hint" id="build">网页版本 3 · 蓝牙重连</p>
   <button id="selectAgain" class="outline">重新选择戒指</button>
 </dialog>
 <noscript>请开启 JavaScript 后使用蓝牙采集。</noscript>
-<script type="module" src="./app.js?v=2"></script>
+<script type="module" src="./app.js?v=3"></script>
 </body></html>

@@ -88,9 +88,12 @@
 </main>
 <dialog id="helpDialog" aria-labelledby="helpTitle">
   <div class="row"><h2 id="helpTitle">连接帮助</h2><button class="close" aria-label="关闭"><svg><use href="#cross"/></svg></button></div>
-  <h3>在 iPhone 上使用</h3>
-  <p>安装 <a href="https://apps.apple.com/cn/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noreferrer">Bluefy</a>，把本页地址粘贴到它的地址栏中。允许 Bluefy 使用蓝牙，保持页面在前台。Windows 可用 Chrome 或 Edge。</p>
+  <h3 id="platformTitle">网页蓝牙</h3>
+  <p id="platformInfo"></p>
+  <p class="hint" id="bluetoothCheck"></p>
   <button class="outline" id="copy">复制本页地址</button><input id="url" aria-label="本页地址" readonly hidden>
+  <h3>选择浏览器</h3>
+  <p>安卓手机请用 Chrome，Windows 电脑请用 Chrome 或 Edge。iPhone 和 iPad 请用 <a href="https://apps.apple.com/cn/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noreferrer">Bluefy</a>。从微信收到链接时，复制到对应浏览器打开。</p>
   <h3>找不到 R99 戒指？</h3>
   <p>取下充电座并戴好戒指。先暂停电脑采集和微信小程序，断开原厂 App。把戒指靠近手机，再点击「连接戒指」。如果列表为空，可展开所有蓝牙设备，核对 R99 名称后的编号再选择。</p>
   <button id="allDevices" class="outline">显示全部蓝牙设备</button>
@@ -115,5 +118,5 @@
   <button id="selectAgain" class="outline">重新选择戒指</button>
 </dialog>
 <noscript>请开启 JavaScript 后使用蓝牙采集。</noscript>
-<script type="module" src="./app.js"></script>
+<script type="module" src="./app.js?v=2"></script>
 </body></html>

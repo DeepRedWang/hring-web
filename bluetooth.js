@@ -1,6 +1,28 @@
 import { NAME, SERVICE, COMMAND, STREAM } from './protocol.js'
 import { Session } from './ring.js'
 
+// Feature detection is definitive. The reported OS is used only for instructions.
+export function browserGuide(nav, secure, policy) {
+  const ua=nav.userAgent || ''
+  const android=/Android/i.test(ua)
+  const apple=/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && nav.maxTouchPoints>1)
+  const embedded=/MicroMessenger|Weibo|\bFBAN\b|; wv\)/i.test(ua)
+  const platform=android?'安卓':apple?'iPhone / iPad':'电脑'
+  const browser=android?'Chrome':apple?'Bluefy':'Chrome 或 Edge'
+  const target=platform+'上的 '+browser
+  const action='请复制本页地址，用'+target+' 打开。'
+  let issue=''
+  if (!secure) issue='网页蓝牙需要 HTTPS，请从正式网址打开本页。'
+  else if (policy?.allowsFeature?.('bluetooth')===false)
+    issue='此窗口限制了蓝牙权限。请用独立浏览器标签页打开本页。'
+  else if (typeof nav.bluetooth?.requestDevice!=='function')
+    issue=(embedded?'内置浏览器无法使用网页蓝牙。':'当前浏览器未提供网页蓝牙。')+action
+  const permission=android?'开启蓝牙，在系统中允许 Chrome 访问「附近的设备」。如系统还要求位置权限，请按提示授权。':
+    apple?'打开系统蓝牙，允许 Bluefy 访问蓝牙。Safari 和 iPhone 版 Chrome 不支持直接连接。':
+    '开启电脑蓝牙，确认电脑支持低功耗蓝牙，允许此网站使用蓝牙设备。'
+  return {platform,browser,issue,permission,action}
+}
+
 // Must be called directly inside the click handler, before any asynchronous work.
 export function pickDevice(bluetooth, all = false) {
   const options = all ? { acceptAllDevices: true } : { filters: [{ namePrefix: 'R99' }] }
@@ -8,7 +30,7 @@ export function pickDevice(bluetooth, all = false) {
 }
 
 export function deviceProblem(device) {
-  if (!device?.gatt) return '当前浏览器没有提供蓝牙 GATT 连接。请用 Bluefy 打开此页。'
+  if (typeof device?.gatt?.connect!=='function') return '浏览器未提供蓝牙 GATT 连接，请查看「连接帮助」选择兼容浏览器。'
   if (device.name && !/^R99(?:\s+[0-9A-F]{4})?$/i.test(device.name.trim()))
     return '请选择 ' + NAME + '，已取消本次连接。'
   return ''
@@ -103,8 +125,15 @@ export class WebGatt {
     this.invoke(o, async () => {
       const c = this.chars.get(COMMAND)
       // Do not split the 22-byte optical command or resend a possibly accepted write.
-      if (typeof c.writeValueWithResponse === 'function') await c.writeValueWithResponse(o.value)
-      else await c.writeValue(o.value)
+      if (typeof c.writeValueWithResponse === 'function') {
+        try { await c.writeValueWithResponse(o.value) }
+        catch (e) {
+          // Some Web Bluetooth implementations expose an unimplemented method.
+          // Only this explicit refusal permits a fallback, never a transport timeout.
+          if (e.name!=='NotSupportedError' || typeof c.writeValue!=='function') throw e
+          await c.writeValue(o.value)
+        }
+      } else await c.writeValue(o.value)
     })
   }
   dispose() {

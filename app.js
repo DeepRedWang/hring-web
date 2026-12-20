@@ -1,4 +1,4 @@
-import {Collector, pickDevice, deviceProblem} from './bluetooth.js'
+import {Collector, pickDevice, deviceProblem, browserGuide} from './bluetooth.js?v=2'
 import {Scope} from './chart.js'
 import {Archive} from './store.js'
 import {estimatePulse, UPDATE_MS} from './pulse.js'
@@ -72,12 +72,20 @@ function resetStats() {
 resetStats()
 
 function environment() {
-  if (!window.isSecureContext) return '请使用 HTTPS 地址打开本页，电脑调试也可用 localhost。'
-  if (!navigator.bluetooth?.requestDevice)
-    return '此浏览器没有提供网页蓝牙。iPhone 请用 Bluefy 打开本页，电脑请用 Chrome 或 Edge。'
-  if (document.permissionsPolicy?.allowsFeature?.('bluetooth')===false)
-    return '此窗口限制了网页蓝牙，请在 Bluefy 的独立标签页打开本页地址。'
-  return ''
+  return browserGuide(navigator,window.isSecureContext,document.permissionsPolicy)
+}
+async function refreshHelp() {
+  const guide=environment()
+  $('allDevices').disabled=!!guide.issue || mode!=='idle'
+  put('platformTitle',guide.platform+' · '+guide.browser)
+  put('platformInfo',guide.issue || guide.permission)
+  put('bluetoothCheck',guide.issue?'未检测到可用接口':'已检测到网页蓝牙接口')
+  if (!guide.issue && typeof navigator.bluetooth.getAvailability==='function') {
+    try {
+      if (!await navigator.bluetooth.getAvailability())
+        put('bluetoothCheck','当前蓝牙可能不可用，请检查系统权限和蓝牙开关。')
+    } catch (_) {}
+  }
 }
 function status(title,detail) {
   put('status',title)
@@ -96,7 +104,7 @@ function controls(next) {
   $('connect').disabled=choosing
   $('connect').classList.toggle('stop',!idle&&!choosing)
   $('connectIcon').setAttribute('href',idle||choosing?'#bt':'#stop')
-  put('connectText', idle?(device?'开始采集':'连接戒指'):choosing?'选择中':mode==='oxygen'?'取消测量':'停止采集')
+  put('connectText', idle?(environment().issue?'如何连接':device?'开始采集':'连接戒指'):choosing?'选择中':mode==='oxygen'?'取消测量':'停止采集')
   for (const id of ['three','two','measure','selectAgain','allDevices']) $(id).disabled=!idle
   put('measure',mode==='oxygen'?'等待戒指确认':mode==='stream'?'请先停止采集':'单次测量')
   renderStats()
@@ -194,8 +202,8 @@ const collector = new Collector({
 })
 async function begin(oxygen=false, all=false, repick=false) {
   if (mode!=='idle') return
-  const issue=environment()
-  if (issue) {notice(issue);show('helpDialog');return}
+  const {issue,permission}=environment()
+  if (issue) {notice(issue);refreshHelp();show('helpDialog');return}
   notice()
   if (!device || repick) {
     controls('choose')
@@ -209,7 +217,7 @@ async function begin(oxygen=false, all=false, repick=false) {
     } catch (error) {
       const cancelled=error.name==='NotFoundError' || error.name==='AbortError'
       const message=cancelled?'未选择设备，可从「连接帮助」显示全部设备':
-        error.name==='NotAllowedError'||error.name==='SecurityError'?'请允许浏览器使用蓝牙，并在独立页面重试':error.message || '选择设备失败'
+        error.name==='NotAllowedError'||error.name==='SecurityError'?permission:error.message || '选择设备失败'
       controls('idle')
       status('未连接',message)
       if (!cancelled) notice(message)
@@ -229,7 +237,7 @@ async function begin(oxygen=false, all=false, repick=false) {
 }
 on('connect',()=>{ if (mode==='idle') begin();else if (mode!=='choose') collector.stop() })
 on('measure',()=>begin(true))
-on('help',()=>show('helpDialog'))
+on('help',()=>{refreshHelp();show('helpDialog')})
 on('allDevices',()=>{close('helpDialog');begin(false,true,true)})
 on('selectAgain',()=>{close('statsDialog');begin(false,false,true)})
 on('copy',async()=>{
@@ -391,4 +399,4 @@ async function files() {
 on('history',()=>{show('historyDialog');files()})
 plotLabel()
 controls('idle')
-notice(environment())
+notice(environment().issue)

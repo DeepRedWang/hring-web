@@ -137,25 +137,43 @@ export class WebGatt {
   }
   stopBluetoothDevicesDiscovery(o) { o.success({}) }
   createBLEConnection(o) {
+    // A pending browser connect can outlive both a tap on Stop and the
+    // connection deadline. Settle the JS wait now and release a late link below.
+    this.cancelOpen=()=>{
+      if (!this.cancelOpen) return
+      this.cancelOpen=null
+      this.dispose()
+      o.fail({errMsg:'已取消蓝牙连接'})
+    }
     this.invoke(o, async () => {
-      if (this.retry) {
-        this.stage('重新获取已授权设备')
-        if (this.device.id) this.device=await authorizedRing(this.nav,this.device.id) || this.device
+      try {
+        await this.openLink()
+      } finally {
+        this.cancelOpen=null
       }
-      if (this.closed) return
-      this.stage('建立蓝牙连接')
-      this.key=this.device.id || this.device.gatt
-      owners.set(this.key,this)
-      this.device.addEventListener('gattserverdisconnected',this.onDisconnect)
-      const server = await this.device.gatt.connect()
-      if (this.closed || this.dropped) {
-        if (this.closed && !owners.has(this.key) && this.device.gatt.connected!==false)
-          releaseLink(this.device.gatt)
-        throw Error('连接已中断')
-      }
-      this.server = typeof server?.getPrimaryService==='function' ? server : this.device.gatt
-      if (this.apple) await pause(this.retry?650:320)
     })
+  }
+  async openLink() {
+    if (this.retry) {
+      this.stage('重新获取已授权设备')
+      if (this.device.id) this.device=await authorizedRing(this.nav,this.device.id) || this.device
+    }
+    if (this.closed) return
+    this.stage('建立蓝牙连接')
+    this.key=this.device.id || this.device.gatt
+    owners.set(this.key,this)
+    this.device.addEventListener('gattserverdisconnected',this.onDisconnect)
+    this.connecting=true
+    let server
+    try {server=await this.device.gatt.connect()}
+    finally {this.connecting=false}
+    if (this.closed || this.dropped) {
+      if (this.closed && !owners.has(this.key) && this.device.gatt.connected!==false)
+        releaseLink(this.device.gatt)
+      throw Error('连接已中断')
+    }
+    this.server = typeof server?.getPrimaryService==='function' ? server : this.device.gatt
+    if (this.apple) await pause(this.retry?650:320)
   }
   getBLEDeviceServices(o) {
     this.invoke(o, async () => {
@@ -245,7 +263,7 @@ export class WebGatt {
     this.chars.clear()
     if (owners.get(this.key)===this) {
       owners.delete(this.key)
-      if (!this.dropped && this.device.gatt.connected!==false) releaseLink(this.device.gatt)
+      if (!this.dropped && (this.connecting || this.device.gatt.connected!==false)) releaseLink(this.device.gatt)
     }
   }
   async closeBLEConnection(o) {
@@ -296,9 +314,14 @@ class BrowserSession extends Session {
       this.connected=false
       throw Error(reason+'，蓝牙连接已失效')
     }
-    const resumed=()=>Date.now()-Math.min(this.last.ppg,this.last.acc)<4000
+    const resumed=()=>Date.now()-Math.min(this.last.ppg,this.last.acc)<8000
     this.state('等待数据',reason+'，等待延迟的数据')
     await super.delay(1500)
+    if (this.changeRequested()) return
+    if (!resumed() && live() && Date.now()-Math.max(this.last.ppg,this.last.acc)<4000) {
+      const kind=this.last.ppg<this.last.acc?'ppg':'acc'
+      if (Date.now()-this.last[kind]>12000) await this.restartSilentChannel(kind)
+    }
     if (!resumed() && bothQuiet && live() &&
         Date.now()-Math.max(this.last.ppg,this.last.acc)>8000 &&
         (!this.renewedAt || now-this.renewedAt>=30000)) {
@@ -311,9 +334,28 @@ class BrowserSession extends Session {
       while (!resumed() && Date.now()<end) await super.delay(100)
     }
     this.check()
+    if (this.changeRequested()) return
     if (!resumed()) throw Error(reason+'，未收到蓝牙断开事件')
     this.recovered?.()
     this.state('采集中','光学与三轴已恢复，沿用当前连接')
+  }
+  async restartSilentChannel(kind) {
+    const optical=kind==='ppg', label=optical?'光学':'三轴'
+    this.state('恢复中',label+'停包，保留另一路数据并尝试恢复')
+    // Both channels share the same GATT characteristic. Leave notifications
+    // and the other sensor running. Use only acknowledged, serialized writes.
+    const ack=await this.command(0x030b,[0,optical?4:2])
+    if (ack.length!==1 || ack[0]!==0) throw Error(label+'停止未确认')
+    this.active=this.active.filter(k=>k!==kind)
+    delete this.last[kind]
+    await this.delay(250)
+    if (this.changeRequested()) return
+    await this.rate(optical?0:2)
+    if (this.changeRequested()) return
+    await super.begin(kind)
+    const until=Date.now()+6000
+    while (!this.last[kind] && !this.changeRequested() && Date.now()<until) await this.delay(100)
+    if (!this.last[kind] && !this.changeRequested()) throw Error(label+'重启后仍停包')
   }
   async command(op,payload) {
     try {
@@ -464,6 +506,7 @@ export class Collector {
       this.hooks.end('已暂停自动重连')
     } else if (this.active) {
       this.active.cancelled = true
+      this.active.api.cancelOpen?.()
       this.hooks.state('停止中','正在关闭传感器并断开连接')
     }
   }

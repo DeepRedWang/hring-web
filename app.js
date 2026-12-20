@@ -280,7 +280,10 @@ const collector = new Collector({
     incident(message)
     lastFailure=clock(Date.now())+' · '+message
   },
-  reselect(active) { $('retryBar').hidden=!active },
+  reselect(active) {
+    put('retryText','正在自动重连。也可以只搜索 R99。')
+    $('retryBar').hidden=!active
+  },
   sample(wave,at) {
     if (recoveryPending) {
       recoveryPending=false
@@ -325,6 +328,7 @@ function finishChoice() {
 function cancelChoice(message='已取消，可重新连接') {
   stopLookup()
   finishChoice()
+  $('retryBar').hidden=true
   controls('idle')
   status('未连接',message)
   notice()
@@ -355,6 +359,10 @@ async function restore() {
   if (lookupToken!==token) return
   if (document.hidden || leaving) {autoPending=true;return}
   if (!known) {
+    if (id && typeof navigator.bluetooth.getDevices==='function') {
+      put('retryText','尚未取回戒指授权。可直接搜索附近的 R99。')
+      $('retryBar').hidden=false
+    }
     const retry=typeof navigator.bluetooth.getDevices==='function' &&
       (id || lookupCount<3) && lookupReason!=='有多枚已授权的 R99'
     if (retry) {
@@ -376,6 +384,7 @@ async function restore() {
 async function begin(all=onApple(navigator), repick=false) {
   if (mode!=='idle') return
   stopLookup()
+  $('retryBar').hidden=true
   const {issue,permission}=environment()
   if (issue) {notice(issue);refreshHelp();show('helpDialog');return}
   notice()
@@ -433,11 +442,13 @@ on('allDevices',()=>{close('helpDialog');begin(true,true)})
 on('byName',()=>{close('helpDialog');begin(false,true)})
 on('selectAgain',()=>{close('statsDialog');begin(undefined,true)})
 on('freshDevice',e=>{
-  if (fromSwipe(e) || !collector.retry) return
-  // Cancel the old timer synchronously so requestDevice keeps the user gesture.
-  collector.stop()
+  if (fromSwipe(e)) return
+  // Both paths must stop before starting the picker in this same user gesture.
+  if (collector.retry) collector.stop()
+  else if (mode==='restore') cancelChoice()
+  else if (mode!=='idle') return
   device=null
-  begin(undefined,true)
+  begin(false,true)
 })
 on('copy',async()=>{
   const url=location.origin+location.pathname

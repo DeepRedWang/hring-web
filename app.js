@@ -1,9 +1,21 @@
-import {Collector, pickDevice, deviceProblem, browserGuide} from './bluetooth.js?v=4'
-import {Scope} from './chart.js?v=4'
+import {Collector, pickDevice, deviceProblem, browserGuide, authorizedRing, onApple} from './bluetooth.js'
+import {Scope} from './chart.js'
 import {Archive} from './store.js'
 import {estimatePulse, UPDATE_MS} from './pulse.js'
 
 const $ = id => document.getElementById(id)
+// Keep the same bookmark for returning users, including older shared links.
+if (window.location?.search) {
+  try { window.history.replaceState(null,'',window.location.pathname+window.location.hash) } catch (_) {}
+}
+function preference(key,value) {
+  try {
+    if (value===undefined) return localStorage.getItem('hring.'+key)
+    if (value===null) localStorage.removeItem('hring.'+key)
+    else localStorage.setItem('hring.'+key,value)
+  } catch (_) {}
+}
+$('autoConnect').checked=preference('auto')!=='off'
 function put(id, value) {
   const el = $(id)
   const text = String(value)
@@ -78,7 +90,7 @@ function markActive(active) {
 }
 let mode = 'idle', device=null, batteryAt=0, currentLock=null, waking=false, savedError=''
 let lastFailure='', firstAt=0, lastAt=0, connection=0, archiveReady=false
-let needFresh=false
+let pendingChoice=null, autoPending=true
 let sums = {}
 let pulseTimer, pulseAt=0, pulseCheck=0
 function stopPulse() {
@@ -116,7 +128,7 @@ function environment() {
 }
 async function refreshHelp() {
   const guide=environment()
-  $('allDevices').disabled=!!guide.issue || mode!=='idle'
+  $('allDevices').disabled=$('byName').disabled=!!guide.issue || mode!=='idle'
   put('platformTitle',guide.platform+' · '+guide.browser)
   put('platformInfo',guide.issue || guide.permission)
   put('bluetoothCheck',guide.issue?'未检测到可用接口':'已检测到网页蓝牙接口')
@@ -139,12 +151,12 @@ function status(title,detail) {
 }
 function controls(next) {
   mode=next
-  const idle=mode==='idle', choosing=mode==='choose'
-  $('connect').disabled=choosing
+  const idle=mode==='idle', choosing=mode==='choose'||mode==='restore'
+  $('connect').disabled=false
   $('connect').classList.toggle('stop',!idle&&!choosing)
   $('connectIcon').setAttribute('href',idle||choosing?'#bt':'#stop')
-  put('connectText', idle?(environment().issue?'如何连接':device?'开始采集':'连接戒指'):choosing?'选择中':mode==='oxygen'?'取消测量':'停止采集')
-  for (const id of ['three','two','measure','selectAgain','allDevices']) $(id).disabled=!idle
+  put('connectText', idle?(environment().issue?'如何连接':device?'开始采集':'连接戒指'):choosing?'取消':mode==='oxygen'?'取消测量':'停止采集')
+  for (const id of ['three','two','measure','selectAgain','allDevices','byName']) $(id).disabled=!idle
   put('measure',mode==='oxygen'?'等待戒指确认':mode==='stream'?'请先停止采集':'单次测量')
   renderStats()
 }
@@ -212,10 +224,13 @@ const collector = new Collector({
   battery,
   paused(ms) { sums.pause=Math.max(sums.pause,ms) },
   incident,
-  problem(message,early) {
+  verified(current) {
+    device=current
+    if (current.id && $('autoConnect').checked) preference('device',current.id)
+  },
+  problem(message) {
     incident(message)
     lastFailure=clock(Date.now())+' · '+message
-    if (early) needFresh=true
   },
   reselect(active) { $('retryBar').hidden=!active },
   sample(wave,at) {
@@ -240,8 +255,9 @@ const collector = new Collector({
     if (!leaving) markActive(false)
     stopPulse()
     $('retryBar').hidden=true
-    if (needFresh || environment().platform==='iPhone / iPad' || /Bluefy/i.test(navigator.userAgent)) device=null
+    // A normal stop releases GATT but preserves the selected device handle.
     const clean = message.startsWith('已断开') || message.startsWith('已暂停') || message.startsWith('戒指已确认')
+    if (!clean) device=null
     if (mode==='oxygen' && $('oxygen').textContent==='—') put('measured','本次未获得有效结果')
     archive.finish().then(saving)
     controls('idle')
@@ -251,25 +267,77 @@ const collector = new Collector({
     wake()
   }
 })
-async function begin(oxygen=false, all=false, repick=false) {
+function finishChoice() {
+  clearTimeout(pendingChoice?.hint)
+  clearTimeout(pendingChoice?.timeout)
+  pendingChoice=null
+}
+function cancelChoice(message='已取消，可重新连接') {
+  finishChoice()
+  controls('idle')
+  status('未连接',message)
+  notice()
+}
+async function restore() {
+  if (!autoPending || document.hidden || mode!=='idle') return
+  autoPending=false
+  if (environment().issue || !$('autoConnect').checked) return
+  if (typeof navigator.bluetooth.getDevices!=='function') {
+    status('未连接','请点「连接戒指」授权，连接后自动采集')
+    return
+  }
+  const choice=pendingChoice={}
+  controls('restore')
+  status('自动连接','正在查找已授权的戒指')
+  const known=await authorizedRing(navigator,preference('device') || '')
+  if (pendingChoice!==choice) return
+  finishChoice()
+  controls('idle')
+  if (document.hidden || leaving) {autoPending=true;return}
+  if (!known) {
+    status('未连接','请点「连接戒指」选择自己的 R99')
+    return
+  }
+  device=known
+  put('deviceName',device.name?.trim() || 'R99 戒指')
+  begin()
+}
+async function begin(oxygen=false, all=onApple(navigator), repick=false) {
   if (mode!=='idle') return
+  autoPending=false
   const {issue,permission}=environment()
   if (issue) {notice(issue);refreshHelp();show('helpDialog');return}
   notice()
   if (!device || repick) {
-    controls('choose')
-    status('选择中','请在蓝牙列表选择自己的 R99 戒指')
+    const choice=pendingChoice={}
     try {
-      const chosen=await pickDevice(navigator.bluetooth,all)
+      // Invoke the native picker directly in the tap, before changing the button.
+      const request=pickDevice(navigator.bluetooth,all)
+      controls('choose')
+      status('选择中','请在蓝牙列表中选择自己的 R99')
+      choice.hint=setTimeout(()=>{
+        if (pendingChoice===choice) status('等待选择','没看到列表？可点「取消」再试')
+      },4000)
+      choice.timeout=setTimeout(()=>{
+        if (pendingChoice!==choice) return
+        cancelChoice('浏览器没有返回设备，请重新连接')
+        lastFailure='选择设备超时，尚未建立蓝牙连接'
+        notice('若列表未弹出，请确认蓝牙权限，退出并重开浏览器，或在「连接帮助」切换搜索范围。')
+      },30000)
+      const chosen=await request
+      if (pendingChoice!==choice) return
       const problem=deviceProblem(chosen)
       if (problem) throw Error(problem)
-      device=chosen
-      needFresh=false
       put('deviceName',chosen.name?.trim() || 'R99 戒指')
+      device=chosen
+      finishChoice()
     } catch (error) {
-      const cancelled=error.name==='NotFoundError' || error.name==='AbortError'
-      const message=cancelled?'未选择设备，可从「连接帮助」显示全部设备':
-        error.name==='NotAllowedError'||error.name==='SecurityError'?permission:error.message || '选择设备失败'
+      if (pendingChoice!==choice) return
+      finishChoice()
+      const cancelled=error?.name==='NotFoundError' || error?.name==='AbortError'
+      const message=cancelled?'未选择设备，可在「连接帮助」切换搜索范围':
+        error?.name==='NotAllowedError'||error?.name==='SecurityError'?permission:
+        error?.message || (typeof error==='string'?error:'选择设备失败')
       controls('idle')
       status('未连接',message)
       if (!cancelled) notice(message)
@@ -291,21 +359,23 @@ async function begin(oxygen=false, all=false, repick=false) {
 on('connect',e=>{
   if (fromSwipe(e)) return
   if (mode==='idle') begin()
-  else if (mode!=='choose') collector.stop()
+  else if (pendingChoice) cancelChoice()
+  else collector.stop()
 })
 on('measure',()=>begin(true))
 on('help',()=>{refreshHelp();show('helpDialog')})
 on('allDevices',()=>{close('helpDialog');begin(false,true,true)})
-on('selectAgain',()=>{close('statsDialog');begin(false,false,true)})
+on('byName',()=>{close('helpDialog');begin(false,false,true)})
+on('selectAgain',()=>{close('statsDialog');begin(false,undefined,true)})
 on('freshDevice',e=>{
   if (fromSwipe(e) || !collector.retry) return
   // Cancel the old timer synchronously so requestDevice keeps the user gesture.
   collector.stop()
   device=null
-  begin(false,false,true)
+  begin(false,undefined,true)
 })
 on('copy',async()=>{
-  const url=location.origin+location.pathname+'?v=4'
+  const url=location.origin+location.pathname
   try {
     await navigator.clipboard.writeText(url)
     put('copy','已复制本页地址')
@@ -324,6 +394,14 @@ for (const id of ['filtered','raw','three','two']) on(id,()=>{
   scope.dirty=true
 })
 $('smooth').onchange=()=>{scope.smooth=$('smooth').checked;scope.dirty=true}
+$('autoConnect').onchange=()=>{
+  const enabled=$('autoConnect').checked
+  preference('auto',enabled?'on':'off')
+  if (!enabled) {
+    if (mode==='restore') cancelChoice()
+    preference('device',null)
+  } else if (device?.id && batteryAt) preference('device',device.id)
+}
 $('save').onchange=()=>{
   if (!$('save').checked) archive.finish()
   saving()
@@ -347,12 +425,12 @@ document.addEventListener('visibilitychange',()=>{
   if (document.hidden) {
     if(mode==='stream') sums.hidden++
     archive.flush()
-  } else {scope.resize();renderStats()}
+  } else {scope.resize();renderStats();restore()}
   wake()
 })
 window.addEventListener('pagehide',e=>{
   archive.flush()
-  if(!e.persisted) {leaving=true;collector.leavePage()}
+  if(!e.persisted) {leaving=true;finishChoice();collector.leavePage()}
 })
 function renderStats() {
   const now=Date.now()
@@ -466,4 +544,6 @@ async function files() {
 on('history',()=>{show('historyDialog');files()})
 plotLabel()
 controls('idle')
+status('未连接','连接后自动开始采集')
 notice(environment().issue || (interrupted?'上次采集未正常结束，页面已重新载入。请重新连接戒指。':''))
+restore()

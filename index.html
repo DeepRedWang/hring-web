@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; media-src 'none'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>HRing · 实时波形</title>
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css">
 <link rel="icon" href="mark.svg">
 </head>
 <body>
@@ -38,7 +38,7 @@
     <img src="ring.svg" class="ring" alt="黑色智能戒指">
     <div class="deviceinfo">
       <div class="line"><h1 id="deviceName">R99 戒指</h1><span class="badge" id="status">未连接</span></div>
-      <div class="subline"><span title="戒指电量" id="batteryBox"><svg><use href="#battery"/></svg><b id="power">—%</b></span><span id="detail" aria-live="polite">选择戒指后自动开始采集</span></div>
+      <div class="subline"><span title="戒指电量" id="batteryBox"><svg><use href="#battery"/></svg><b id="power">—%</b></span><span id="detail" aria-live="polite">正在启动，连接后自动采集</span></div>
     </div>
     <button class="primary" id="connect" disabled><svg><use id="connectIcon" href="#bt"/></svg><span id="connectText">连接戒指</span></button>
   </section>
@@ -78,6 +78,7 @@
         <div class="row pref"><span>目标采样率</span><b>100 Hz</b></div>
         <div class="row pref"><span>光学通道</span><div class="segment"><button id="two" aria-pressed="true">双色</button><button id="three" aria-pressed="false">三色</button></div></div>
         <p class="hint" id="opticsHint">默认绿光和红外。选择三色可增加红光，部分设备可能停包。</p>
+        <label class="row pref"><span>打开网页自动连接</span><input type="checkbox" role="switch" checked id="autoConnect"></label>
         <label class="row pref"><span>平滑滚动<small>缓冲 1.6 秒</small></span><input type="checkbox" role="switch" id="smooth"></label>
         <label class="row pref"><span>屏幕常亮</span><input type="checkbox" role="switch" id="awake"></label>
         <label class="row pref"><span>自动保存<small>仅本机</small></span><input type="checkbox" role="switch" checked id="save"></label>
@@ -107,7 +108,9 @@
   <button id="allDevices" class="outline">显示全部蓝牙设备</button>
   <h3>采集与重连</h3>
   <p>连接时核对 YC162R99 和固件 0.01，配置并回读 100 Hz。默认采集绿光、红外和三轴。三色模式会增加红光，光学持续出数 10 秒后启动三轴。前台断线会自动重试。退出网页前请先点「停止采集」，等到显示「已断开」。</p>
-  <p>在 Bluefy 中手动停止后，再次连接会重新弹出设备列表。若重连时电量一直为横线，可在重试间隔点击「重新选择戒指」。若仍然失败，可在「收包详情」查看失败步骤。</p>
+  <p>首次使用请点「连接戒指」并选择自己的 R99。网页在本机记住通过核验的设备标识。浏览器允许时，下次打开会自动连接并采集。点「停止采集」可暂停，点「开始采集」可继续。</p>
+  <p>若没有弹出蓝牙列表，点「取消」，检查系统蓝牙和 Bluefy 的蓝牙权限。可用下方按钮切换搜索范围。重连失败时可点「重新选择戒指」。</p>
+  <button id="byName" class="outline">只查找 R99 戒指</button>
   <p>锁屏或切到后台时，系统可能暂停网页。常亮选项仅在采集期间尝试阻止自动熄屏，不保证后台运行。</p>
   <h3>查看与导出</h3>
   <p>心率按绿光脉搏波的周期估算，约每 4 秒更新一次，最多使用最近 8 秒数据。收包间断、周期不清晰或信号太弱时显示横线。血氧来自戒指的单次测量，需先停止波形采集。</p>
@@ -124,9 +127,8 @@
   <dl id="stats"></dl>
   <p>实收速率根据最近 10 秒内收到的完整数据包估算。超过 2 秒未收到数据时显示横线。跳号按每路相邻包的序号统计，实际间断不会补点。电量在稳定采集时约每分钟查询一次。</p>
   <p id="lastError"></p>
-  <p class="hint" id="build">网页版本 4 · 双色优先</p>
   <button id="selectAgain" class="outline">重新选择戒指</button>
 </dialog>
 <noscript>请开启 JavaScript 后使用蓝牙采集。</noscript>
-<script type="module" src="./app.js?v=4"></script>
+<script type="module" src="./app.js"></script>
 </body></html>

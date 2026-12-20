@@ -1,5 +1,5 @@
 import { NAME, SERVICE, COMMAND, STREAM, Frames } from './protocol.js'
-import { Session } from './ring.js?v=4'
+import { Session } from './ring.js'
 
 // Feature detection is definitive. The reported OS is used only for instructions.
 export function browserGuide(nav, secure, policy) {
@@ -52,18 +52,26 @@ function limit(promise, ms, message) {
     timer=setTimeout(()=>reject(Error(message)),ms)
   })]).finally(()=>clearTimeout(timer))
 }
-function onApple(nav) {
+export function onApple(nav) {
   return /Bluefy|iPhone|iPad|iPod/i.test(nav?.userAgent || '') ||
     (/Macintosh/i.test(nav?.userAgent || '') && nav.maxTouchPoints>1)
 }
 
-// Re-resolve only a previously authorized device. Never auto-select by name.
-async function knownDevice(nav, previous) {
-  if (!previous.id || typeof nav?.bluetooth?.getDevices!=='function') return previous
+// Only use handles that the browser returns as already authorized. A missing
+// saved ID must never silently switch the user to a different ring.
+export async function authorizedRing(nav, id='') {
+  const bt=nav?.bluetooth
+  if (typeof bt?.getDevices!=='function') return null
   try {
-    const allowed=await limit(nav.bluetooth.getDevices(),1300,'设备列表超时')
-    return allowed.find(d=>d.id===previous.id && !deviceProblem(d)) || previous
-  } catch (_) {return previous}
+    const allowed=await limit(bt.getDevices(),1600,'读取已授权设备超时')
+    if (!Array.isArray(allowed)) return null
+    const rings=allowed.filter(d=>d?.id && !deviceProblem(d))
+    if (id) return rings.find(d=>d.id===id) || null
+    // Upgrade from pages that did not persist a device ID. Require one
+    // unambiguous, named R99 in the browser's existing grants.
+    const named=rings.filter(d=>d.name?.trim())
+    return named.length===1?named[0]:null
+  } catch (_) {return null}
 }
 
 // A timed-out native connect may complete after its JS session was disposed.
@@ -121,7 +129,7 @@ export class WebGatt {
     this.invoke(o, async () => {
       if (this.retry) {
         this.stage('重新获取已授权设备')
-        this.device=await knownDevice(this.nav,this.device)
+        if (this.device.id) this.device=await authorizedRing(this.nav,this.device.id) || this.device
       }
       if (this.closed) return
       this.stage('建立蓝牙连接')
@@ -388,6 +396,7 @@ export class Collector {
       s.check()
       this.device=radio.device
       handshake=true
+      h.verified?.(this.device)
       if (this.oxygen) {
         const reading = await s.measure()
         s.check()

@@ -220,7 +220,7 @@ export class WebGatt {
     this.invoke(o, async () => {
       const op=new DataView(o.value).getUint16(0)
       this.stage(({0x0200:'读取电量和固件',0x0203:'核对型号',0x030a:'读取采样率',
-        0x03f8:'设置采样率',0x03f9:'设置光学通道',0x030b:'控制波形推流',0x032f:'控制血氧测量'})[op] || '写入蓝牙指令')
+        0x03f8:'设置采样率',0x03f9:'设置光学通道',0x030b:'控制波形推流'})[op] || '写入蓝牙指令')
       const c = this.chars.get(COMMAND)
       // Do not split the 22-byte optical command or resend a possibly accepted write.
       if (typeof c.writeValueWithResponse === 'function') {
@@ -362,32 +362,7 @@ class BrowserSession extends Session {
     }
   }
   changeRequested() {
-    return this.mask!==this.requestedMask || this.measureRequested
-  }
-  async interleavedMeasurement() {
-    // Use the same standalone firmware test as an idle measurement. Waveform
-    // channels have already acknowledged stop. Do not mix their notifications.
-    if (this.restore) {
-      await this.setOptics(5)
-      this.restore=false
-      await this.delay(600)
-    }
-    let reading
-    try { reading=await this.measure() }
-    catch (e) {
-      this.check()
-      // An unconfirmed test still needs the normal stop/close path. A failed
-      // terminal event has already ended the test and permits a clean restart.
-      if (!this.test?.done || this.uncertain) throw e
-      this.measureFailed?.(e.message)
-    }
-    this.check()
-    this.test=null
-    this.measureRequested=false
-    if (reading) this.measured?.(reading)
-    await this.delay(300)
-    this.parsers[STREAM]=new Frames()
-    this.state('配置中','血氧测量已结束，正在恢复波形')
+    return this.mask!==this.requestedMask
   }
   async stream(mask) {
     this.requestedMask=mask
@@ -396,7 +371,7 @@ class BrowserSession extends Session {
       this.mask=this.requestedMask
       await super.stream(this.mask,()=>this.changeRequested())
       this.check()
-      this.state('切换中',this.measureRequested?'正在暂停波形，准备测量血氧':'正在停采并切换光学通道')
+      this.state('切换中','正在停采并切换光学通道')
       while (this.active.length) {
         const kind=this.active[this.active.length-1]
         const ack=await this.command(0x030b,[0,kind==='ppg'?4:2])
@@ -407,7 +382,6 @@ class BrowserSession extends Session {
       this.last={}
       this.parsers[STREAM]=new Frames()
       this.switched?.()
-      if (this.measureRequested) await this.interleavedMeasurement()
       // Stopping ACC can reset its rate. The next pass reads both rates back.
     }
   }
@@ -422,13 +396,12 @@ export class Collector {
     this.device = null
     this.retries = 0
   }
-  async start(device, mask, oxygen = false) {
+  async start(device, mask) {
     if (this.active || this.retry) return
     const problem = deviceProblem(device)
     if (problem) return this.hooks.end(problem)
     this.device = device
     this.mask = mask
-    this.oxygen = oxygen
     this.retries = 0
     this.stopping = false
     await this.attempt()
@@ -436,14 +409,8 @@ export class Collector {
   setMask(mask) {
     if (mask!==5 && mask!==7) return
     this.mask=mask
-    if (this.active && !this.oxygen && !this.stopping)
+    if (this.active && !this.stopping)
       this.active.requestedMask=mask
-  }
-  measureOnce() {
-    const s=this.active
-    if (!s?.ready || this.oxygen || this.stopping || s.ending || s.lost || s.measureRequested) return false
-    s.measureRequested=true
-    return true
   }
   async attempt() {
     const h = this.hooks
@@ -461,8 +428,6 @@ export class Collector {
     s.incident=reason=>h.incident?.(reason)
     s.recovered=()=>h.recovered?.()
     s.switched=()=>h.switched?.()
-    s.measured=reading=>h.oxygen(reading)
-    s.measureFailed=message=>h.measureFailed?.(message)
     h.attempt(this.retries)
     let message = '', retry = false
     try {
@@ -470,18 +435,12 @@ export class Collector {
       s.check()
       this.device=radio.device
       handshake=true
-      s.ready=true
       h.verified?.(this.device)
-      if (this.oxygen) {
-        const reading = await s.measure()
-        s.check()
-        h.oxygen(reading)
-        message = '戒指已确认本次血氧结果'
-      } else await s.stream(this.mask)
+      await s.stream(this.mask)
     } catch (e) {
       if (!this.stopping) {
         message = (handshake?'':radio.step+' · ')+(radio.dropped?'浏览器报告蓝牙断开':readable(e))
-        retry = !this.oxygen && !e.permanent && !e.auth
+        retry = !e.permanent && !e.auth
         h.problem?.(message, !handshake, !!radio.dropped)
       }
     } finally {

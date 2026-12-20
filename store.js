@@ -3,7 +3,7 @@
 const header = 'received_unix_ms,kind,packet_seq,row_index,tag,green,infrared,red,x,y,z,spo2_percent,connection,estimated_bpm\n'
 const segmentMs = 600000
 export const csvRow = (wave, at, connection) => {
-  if (wave.kind === 'spo2' || wave.kind === 'pulse')
+  if (wave.kind === 'spo2' || wave.kind === 'spo2_estimate' || wave.kind === 'pulse')
     return [at,wave.kind,'','','','','','','','','',wave.percent,connection,wave.bpm].join(',') + '\n'
   const prefix = [at,wave.kind,wave.seq].join(',') + ','
   const rows = wave.rows.map((r,i) => prefix + [i,wave.tag,
@@ -55,7 +55,7 @@ export class Archive {
     }
     const f = this.file
     if (wave.kind === 'spo2') f.spo2 = wave.percent
-    else if (wave.kind !== 'pulse') f[wave.kind] += wave.rows.length
+    else if (wave.kind === 'ppg' || wave.kind === 'acc') f[wave.kind] += wave.rows.length
     f.last = at
     this.buffer.push(csvRow(wave,at,connection))
     if (!f.n || at - this.savedAt >= 3000 || this.buffer.length >= 90) this.flush()

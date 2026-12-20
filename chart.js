@@ -28,7 +28,7 @@ export class Scope {
     this.smooth = false
     this.last = 0
     this.dirty = true
-    this.mask = 5
+    this.mask = 7
     this.lastScroll = 0
     this.resize = this.resize.bind(this)
     this.resize()

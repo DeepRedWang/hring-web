@@ -1,4 +1,5 @@
 import {Collector, pickDevice, deviceProblem, browserGuide, authorizedRing, onApple} from './bluetooth.js'
+import {estimateOxygen,pairedCount,MIN_PAIRS} from './oximetry.js'
 import {Scope} from './chart.js'
 import {Archive} from './store.js'
 import {estimatePulse, UPDATE_MS} from './pulse.js'
@@ -56,7 +57,7 @@ document.querySelectorAll('dialog').forEach(d=>{
 })
 
 const scope = new Scope()
-scope.mask=preference('optics')==='7'?7:5
+scope.mask=preference('waveMask')==='5'?5:7
 const viewport=$('viewport')
 let touch,swipedAt=0
 viewport.addEventListener('scroll',()=>{scope.lastScroll=Date.now()},{passive:true})
@@ -93,10 +94,38 @@ let mode = 'idle', device=null, batteryAt=0, currentLock=null, waking=false, sav
 let lastFailure='', firstAt=0, lastAt=0, connection=0, archiveReady=false
 let pendingChoice=null, autoPending=true
 let lookupTimer, lookupCount=0, lookupReason='未检查', lookupToken=0
-let linked=false, measuring=false, measuringAt=0, recoveryPending=false
+let recoveryPending=false
 let sums = {}
 let pulseTimer, pulseAt=0, pulseCheck=0
+let oxygenEstimate=null
+function showOxygen(value,hint) {
+  put('oxygen',value)
+  put('o2live',value)
+  put('measured',hint)
+}
+function clearOxygen(hint) {
+  oxygenEstimate=null
+  showOxygen('—',scope.mask===5?'双色没有红光，请切换至三色':hint)
+}
+function updateOxygen(at) {
+  const trace=scope.traces.ppg
+  if (scope.mask!==7 || trace.tag!==7) {
+    clearOxygen('等待红光和红外数据')
+    return
+  }
+  const count=pairedCount(trace)
+  if (count<MIN_PAIRS) {
+    clearOxygen('已收 '+count+' / '+MIN_PAIRS+' 组连续红光和红外')
+    return
+  }
+  if (oxygenEstimate && at-oxygenEstimate.at<UPDATE_MS) return
+  const result=oxygenEstimate=estimateOxygen(trace,at)
+  if (result.percent==null) {showOxygen('—',result.reason+' · '+clock(at));return}
+  showOxygen(result.percent,clock(at)+' · '+result.n+' 组 · R '+result.ratio.toFixed(3))
+  if (archive.file) append(result,at)
+}
 function stopPulse() {
+  clearOxygen('等待三色波形')
   clearInterval(pulseTimer)
   pulseTimer=null
   pulseAt=0
@@ -148,7 +177,6 @@ async function refreshHelp() {
   }
 }
 function status(title,detail) {
-  if (title==='测量中' && measuring) measuringAt=Date.now()
   put('status',title)
   put('detail',detail)
   $('status').className='badge'+(['已连接','采集中','测量中'].includes(title)?' good':mode==='idle'?'':' pending')
@@ -156,26 +184,7 @@ function status(title,detail) {
     stopPulse()
     archive.flush()
   }
-  if (title==='停止中') {stopPulse();$('connect').disabled=true;linked=false;measureButton()}
-}
-function measureButton() {
-  const waiting=mode==='stream' && !linked
-  $('measure').disabled=measuring || waiting || (mode!=='idle' && mode!=='stream')
-  put('measure',measuring?'测量中…':waiting?'连接后可测量':mode==='stream'?'暂停波形并测一次':'单次测量')
-}
-function startMeasurement() {
-  measuring=true
-  measuringAt=0
-  put('oxygen','—')
-  put('measured',mode==='stream'?'正在准备，测量后自动恢复波形':'正在准备测量，请戴稳戒指')
-  measureButton()
-}
-function endMeasurement(message) {
-  measuring=false
-  measuringAt=0
-  put('measured',message)
-  measureButton()
-  plotLabel()
+  if (title==='停止中') {stopPulse();$('connect').disabled=true}
 }
 function controls(next) {
   mode=next
@@ -183,13 +192,12 @@ function controls(next) {
   $('connect').disabled=false
   $('connect').classList.toggle('stop',!idle&&!choosing)
   $('connectIcon').setAttribute('href',idle||choosing?'#bt':'#stop')
-  put('connectText', idle?(environment().issue?'如何连接':device?'开始采集':'连接戒指'):choosing?'取消':mode==='oxygen'?'取消测量':'停止采集')
+  put('connectText', idle?(environment().issue?'如何连接':device?'开始采集':'连接戒指'):choosing?'取消':'停止采集')
   for (const id of ['selectAgain','allDevices','byName']) $(id).disabled=!idle
-  measureButton()
   renderStats()
 }
 function plotLabel() {
-  put('plotTitle',scope.preview?'示例波形':mode==='stream'?(measuring?'波形已暂停':'实时波形'):'最近波形')
+  put('plotTitle',scope.preview?'示例波形':mode==='stream'?'实时波形':'最近波形')
 }
 function saving() {
   put('saving',savedError || (!$('save').checked?'仅显示数据，未开启本机保存':
@@ -215,7 +223,7 @@ function append(wave, at) {
   archive.append(wave,at,connection)
 }
 async function wake() {
-  const needed = () => $('awake').checked && ['stream','oxygen'].includes(mode) && !document.hidden
+  const needed = () => $('awake').checked && mode==='stream' && !document.hidden
   if (!needed()) {
     try { await currentLock?.release() } catch (_) {}
     currentLock=null
@@ -240,8 +248,6 @@ function battery(v, at=0) {
 }
 const collector = new Collector({
   attempt(retries) {
-    linked=false
-    measureButton()
     $('retryBar').hidden=true
     stopPulse()
     connection=retries+1
@@ -265,14 +271,9 @@ const collector = new Collector({
   recovered() {logLink('原连接恢复收包')},
   verified(current) {
     device=current
-    linked=true
-    measureButton()
     if (current.id && $('autoConnect').checked) preference('device',current.id)
   },
   problem(message,early,dropped) {
-    linked=false
-    if (measuring) endMeasurement('本次测量中断，未确认血氧结果')
-    measureButton()
     if (dropped) sums.drops++
     if (!early || !recoveryPending) logLink(message)
     if (!early && mode==='stream') recoveryPending=true
@@ -299,22 +300,14 @@ const collector = new Collector({
     if (sums.previous[i]!=null) sums.gaps[i]=Math.max(sums.gaps[i],at-sums.previous[i])
     sums.previous[i]=at
     append(wave,at)
+    if (wave.kind==='ppg') updateOxygen(at)
   },
-  oxygen(reading) {
-    put('oxygen',reading.percent)
-    endMeasurement('戒指单次测量 · '+clock(reading.time,true))
-    append({kind:'spo2',percent:reading.percent},reading.time)
-    archive.finish()
-  },
-  measureFailed(message) {endMeasurement(message)},
   end(message) {
-    linked=false
-    if (measuring) endMeasurement('本次测量已停止')
     if (!leaving) markActive(false)
     stopPulse()
     $('retryBar').hidden=true
     // A normal stop releases GATT but preserves the selected device handle.
-    const clean = message.startsWith('已断开') || message.startsWith('已暂停') || message.startsWith('戒指已确认')
+    const clean = message.startsWith('已断开') || message.startsWith('已暂停')
     if (!clean) device=null
     archive.finish().then(saving)
     controls('idle')
@@ -380,7 +373,7 @@ async function restore() {
   put('deviceName',device.name?.trim() || 'R99 戒指')
   begin()
 }
-async function begin(oxygen=false, all=onApple(navigator), repick=false) {
+async function begin(all=onApple(navigator), repick=false) {
   if (mode!=='idle') return
   stopLookup()
   const {issue,permission}=environment()
@@ -422,16 +415,12 @@ async function begin(oxygen=false, all=onApple(navigator), repick=false) {
       return
     }
   }
-  if (oxygen) {
-    startMeasurement()
-  } else {
-    resetStats()
-    lastFailure=''
-  }
-  controls(oxygen?'oxygen':'stream')
+  resetStats()
+  lastFailure=''
+  controls('stream')
   markActive(true)
   wake()
-  await collector.start(device,scope.mask,oxygen)
+  await collector.start(device,scope.mask)
 }
 on('connect',e=>{
   if (fromSwipe(e)) return
@@ -439,20 +428,16 @@ on('connect',e=>{
   else if (pendingChoice) cancelChoice()
   else collector.stop()
 })
-on('measure',()=>{
-  if (mode==='idle') begin(true)
-  else if (mode==='stream' && !measuring && collector.measureOnce()) startMeasurement()
-})
 on('help',()=>{refreshHelp();show('helpDialog')})
-on('allDevices',()=>{close('helpDialog');begin(false,true,true)})
-on('byName',()=>{close('helpDialog');begin(false,false,true)})
-on('selectAgain',()=>{close('statsDialog');begin(false,undefined,true)})
+on('allDevices',()=>{close('helpDialog');begin(true,true)})
+on('byName',()=>{close('helpDialog');begin(false,true)})
+on('selectAgain',()=>{close('statsDialog');begin(undefined,true)})
 on('freshDevice',e=>{
   if (fromSwipe(e) || !collector.retry) return
   // Cancel the old timer synchronously so requestDevice keeps the user gesture.
   collector.stop()
   device=null
-  begin(false,undefined,true)
+  begin(undefined,true)
 })
 on('copy',async()=>{
   const url=location.origin+location.pathname
@@ -471,7 +456,7 @@ function opticsHint() {
   const received=scope.traces.ppg.tag
   const changing=mode==='stream' && received && received!==scope.mask
   put('opticsHint',changing?'已选'+wanted+'，等待戒指切换。':
-    scope.mask===7?'绿光、红外和红光。连续出数 10 秒后开启三轴。':'绿光和红外。采集中可直接切换，波形会短暂停顿。')
+    scope.mask===7?'绿光、红外和红光。连续出数 10 秒后开启三轴。':'绿光和红外。血氧估算需要红光，请切到三色。')
 }
 function renderOptions() {
   for (const [name,val] of Object.entries({filtered:scope.filtered,raw:!scope.filtered,three:scope.mask===7,two:scope.mask===5}))
@@ -483,8 +468,9 @@ for (const id of ['filtered','raw','three','two']) on(id,()=>{
   if (id==='raw'||id==='filtered') scope.filtered=id==='filtered'
   else {
     scope.mask=id==='three'?7:5
-    preference('optics',String(scope.mask))
+    preference('waveMask',String(scope.mask))
     collector.setMask(scope.mask)
+    clearOxygen('等待三色波形')
   }
   renderOptions()
 })
@@ -532,7 +518,7 @@ window.addEventListener('pagehide',e=>{
 })
 function renderStats() {
   const now=Date.now()
-  if (measuringAt) put('measured','请保持静止 · 已测 '+Math.floor((now-measuringAt)/1000)+' 秒，最长 90 秒')
+  if (oxygenEstimate && now-scope.traces.ppg.end>1100) clearOxygen('等待连续数据')
   if (pulseAt && now-scope.traces.ppg.end>2000) {pulseAt=0;put('bpm','—')}
   for(const k of ['ppg','acc']) put(k,mode==='stream'?scope.traces[k].rate(now):'—')
   put('elapsed',duration(lastAt-firstAt))
@@ -542,6 +528,11 @@ function renderStats() {
     '采集时长':duration(lastAt-firstAt),
     '授权查找':lookupReason+' · '+lookupCount+' 次',
     '光学实收通道':({5:'绿光、红外',7:'绿光、红外、红光'})[scope.traces.ppg.tag] || '等待数据',
+    '血氧估算周期':'4 秒 · 网页估算',
+    '红光 / 红外 DC':oxygenEstimate?.redDC?[oxygenEstimate.redDC,oxygenEstimate.irDC].map(x=>x.toFixed(0)).join(' / '):'—',
+    '红光 / 红外 AC 有效值':oxygenEstimate?.redAC!=null?[oxygenEstimate.redAC,oxygenEstimate.irAC].map(x=>x.toFixed(1)).join(' / '):'—',
+    '归一化振幅比 R':oxygenEstimate?.ratio?.toFixed(4) || '—',
+    '两路相关系数':oxygenEstimate?.correlation?.toFixed(3) || '—',
     '心率估算周期':'4 秒 · 绿光 PPG',
     '最近计算时间':pulseCheck?clock(pulseCheck):'—',
     '最近有效心率':pulseAt?clock(pulseAt):'—',
@@ -648,6 +639,7 @@ async function files() {
 on('history',()=>{show('historyDialog');files()})
 plotLabel()
 controls('idle')
+clearOxygen('等待三色波形')
 renderOptions()
 status('未连接','连接后自动开始采集')
 notice(environment().issue || (interrupted?'上次采集未正常结束，页面已重新载入。请重新连接戒指。':''))

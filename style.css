@@ -64,7 +64,8 @@ h2 svg{color:var(--green)}
 .segment button[aria-pressed=true]{color:#007360;background:white;box-shadow:0 1px 4px #193e4c20;font-weight:600}
 #expandPlot{width:34px;min-height:35px;color:var(--sub)}
 #expandPlot svg{width:21px;height:21px}
-.metrics{display:grid;grid-template-columns:1fr 1fr 1fr 1.15fr;margin:19px 0 22px}
+.metrics{display:grid;grid-template-columns:1fr .92fr 1fr 1fr 1.22fr;margin:19px 0 22px}
+.metrics .liveO2 strong,.oxygen strong{color:#00796b}
 .metrics .pulse span{display:flex;gap:4px;align-items:center}
 .pulse svg{color:#e25567;width:16px;height:16px}
 #pulseLabel{font-weight:400}
@@ -147,11 +148,14 @@ h1{font-size:1.18rem;line-height:1.85;letter-spacing:-.4px}.badge{font-size:.75r
 #batteryBox{gap:4px}#batteryBox svg{width:18px;height:18px}#detail{margin-left:3px;padding-left:7px;overflow-wrap:anywhere}
 .panel{border-radius:16px;padding:16px}.waves{padding:13px 13px 4px}.layout,aside{gap:12px}aside{display:flex;align-items:stretch}
 h2{font-size:1rem;gap:6px}.line{gap:7px}#window{padding:2px 6px;font-size:.75rem}.options{gap:4px}#expandPlot{margin-right:-4px}
-.segment button{min-width:46px;min-height:30px;padding:0 7px}.metrics{grid-template-columns:1fr 1fr 1.1fr;margin:14px 0}
-.metrics span{font-size:.8125rem;margin-bottom:4px}.metrics strong{font-size:clamp(18px,5vw,23px)}.metrics small{font-size:.75rem;margin-left:4px}
-.metrics div+div{padding-left:10%}
+.segment button{min-width:46px;min-height:30px;padding:0 7px}
 .metrics div:last-child{display:none}
-.metrics{grid-template-columns:1.05fr 1fr 1fr}
+.metrics{grid-template-columns:1.05fr .9fr 1fr 1fr;margin:14px 0}
+.metrics div+div{padding-left:7%}
+.metrics strong{font-size:clamp(15px,4.6vw,21px)}
+.metrics small{font-size:.68rem;margin-left:2px}
+.metrics span{font-size:clamp(11px,3.1vw,13px);margin-bottom:4px}
+.metrics .pulse svg{display:none}
 #scope{min-height:clamp(304px,43vh,430px);min-height:clamp(304px,44svh,430px)}.caption{left:5px;font-size:.8125rem;gap:5px}
 .g,#v0{top:4px}.ir,#v1{top:calc(25% + 4px)}.r,#v2{top:calc(50% + 4px)}.motion,#v3{top:calc(75% + 4px)}.channel{font-size:.75rem;right:6px}
 .readout{margin-top:6px;padding-top:1px}.readout,.readout button{font-size:.8125rem}

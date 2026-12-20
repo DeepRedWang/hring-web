@@ -58,11 +58,12 @@
       </div>
       <div class="metrics">
         <div class="pulse" title="绿光估算，每 4 秒更新"><span><svg><use href="#heart"/></svg><b id="pulseLabel">心率估算</b></span><strong id="bpm">—</strong><small>bpm</small></div>
+        <div class="liveO2" title="网页估算，未经 R99 标定"><span>血氧估算</span><strong id="o2live">—</strong><small>%</small></div>
         <div><span>PPG 实收</span><strong id="ppg">—</strong><small>Hz</small></div>
         <div><span>三轴实收</span><strong id="acc">—</strong><small>Hz</small></div>
         <div><span>采集时长</span><strong id="elapsed">00:00:00</strong></div>
       </div>
-      <div id="scope" class="dual">
+      <div id="scope">
         <canvas aria-label="十秒波形图，依次为绿光、红外、红光、三轴加速度" id="canvas"></canvas>
         <div class="caption g"><i></i>绿光</div>
         <div class="caption ir"><i></i>红外</div>
@@ -76,8 +77,8 @@
       <section class="panel settings">
         <h2><svg><use href="#tune"/></svg>采集设置</h2>
         <div class="row pref"><span>目标采样率</span><b>100 Hz</b></div>
-        <div class="row pref"><span>光学通道</span><div class="segment"><button id="two" aria-pressed="true">双色</button><button id="three" aria-pressed="false">三色</button></div></div>
-        <p class="hint" id="opticsHint" aria-live="polite">绿光和红外。采集中可直接切换，波形会短暂停顿。</p>
+        <div class="row pref"><span>光学通道</span><div class="segment"><button id="two" aria-pressed="false">双色</button><button id="three" aria-pressed="true">三色</button></div></div>
+        <p class="hint" id="opticsHint" aria-live="polite">三色包含血氧估算所需的红光和红外。</p>
         <label class="row pref"><span>打开网页自动连接</span><input type="checkbox" role="switch" checked id="autoConnect"></label>
         <label class="row pref"><span>平滑滚动<small>缓冲 1.6 秒</small></span><input type="checkbox" role="switch" id="smooth"></label>
         <label class="row pref"><span>屏幕常亮</span><input type="checkbox" role="switch" id="awake"></label>
@@ -85,9 +86,9 @@
         <p class="hint" id="saving">原始数据每 10 分钟分为一份 CSV</p>
       </section>
       <section class="panel oxygen">
-        <div class="row"><h2><svg><use href="#drop"/></svg>血氧饱和度</h2><div><strong id="oxygen">—</strong><small>%</small></div></div>
-        <p id="measured" class="hint">由戒指单次测量。请保持静止，测完自动恢复原有波形采集。</p>
-        <button id="measure">单次测量</button>
+        <div class="row"><h2><svg><use href="#drop"/></svg>血氧估算</h2><div><strong id="oxygen">—</strong><small>%</small></div></div>
+        <p id="measured" class="hint">等待三色波形</p>
+        <small>网页计算 · 约每 4 秒更新<br>未经 R99 标定，仅供研究</small>
       </section>
     </aside>
   </div>
@@ -115,12 +116,13 @@
   <p>锁屏或切到后台时，系统可能暂停网页。常亮选项仅在采集期间尝试阻止自动熄屏，不保证后台运行。</p>
   <h3>查看与导出</h3>
   <p>心率按绿光脉搏波的周期估算，约每 4 秒更新一次，最多使用最近 8 秒数据。收包间断、周期不清晰或信号太弱时显示横线。</p>
-  <p>血氧由戒指单次测量。采集中可点「暂停波形并测一次」，请保持静止，最长等 90 秒。戒指确认成功后显示百分比和时间，波形自动恢复。切换通道和测量血氧时会分段保存，停采期间不补点。</p>
+  <p>血氧由网页根据红光、红外原始波形估算，连续收满 600 组后开始尝试，之后约每 4 秒取最近最多 800 组计算。丢包或重连后重新积累。双色没有红光，无法计算。</p>
+  <p>两路分别用三点中值去毛刺和七点滑动平均低通，保留直流均值 DC。计算脉动有效值 AC 时才减去局部基线。R 为红光 AC/DC 除以红外 AC/DC。网页使用经验式 110 − 25R，未经本戒指标定。信号不稳定或估算值超出 70% 至 100% 时显示横线。仅供研究，不能用于医疗判断。</p>
   <p>滤波只影响光学显示，使用中值滤波和 0.5–6 Hz 带通。三轴时间轴按既往实测约 69 组/秒排列。记录保留每包实际接收时间及包内样本顺序。停止后在「本机记录」导出，切勿依赖浏览器长期保管数据。</p>
 </dialog>
 <dialog id="historyDialog" aria-labelledby="historyTitle">
   <div class="row"><h2 id="historyTitle">本机记录</h2><button class="close" aria-label="关闭"><svg><use href="#cross"/></svg></button></div>
-  <p>每份最多 10 分钟。CSV 包含未滤波的数值、收包时间戳、序号和包内行号。心率估算和单次血氧各自单独记行。清除网站数据可能导致记录丢失。</p>
+  <p>每份最多 10 分钟。CSV 包含未滤波的数值、收包时间戳、序号和包内行号。网页血氧估算标为 spo2_estimate，旧记录中的戒指单测标为 spo2。清除网站数据可能导致记录丢失。</p>
   <div id="files"></div>
   <p role="status" id="fileMessage"></p>
 </dialog>

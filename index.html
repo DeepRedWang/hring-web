@@ -129,6 +129,8 @@
 </dialog>
 <dialog id="statsDialog" aria-labelledby="statsTitle">
   <div class="row"><h2 id="statsTitle">收包详情</h2><button class="close" aria-label="关闭"><svg><use href="#cross"/></svg></button></div>
+  <button id="copyLinkLog" class="outline">复制连接记录</button>
+  <textarea id="linkLog" hidden readonly rows="6" aria-label="连接记录"></textarea>
   <dl id="stats"></dl>
   <p>速率按最近 10 秒的收包情况估算。超过 2 秒没数据会显示横线。单路停包超过 12 秒时，如果另一路仍在传输，会先尝试单独重启停发通道。两路都停包超过 8 秒时会检查连接，尝试恢复订阅。电量在稳定采集时约每分钟查询一次。</p>
   <p id="lastError"></p>

@@ -189,7 +189,8 @@ class Session {
     } catch (err) {
       // A missing reply to a read-only battery query does not change stream state.
       if (!poll) this.uncertain = true
-      if (op === 0x03f9 && !this.lost) throw new Error('光学配置未确认，请检查蓝牙是否支持 22 字节写入')
+      if (op === 0x03f9 && !this.lost && !err.auth && !err.permanent)
+        throw new Error('光学配置未确认，请检查蓝牙是否支持 22 字节写入')
       throw err
     } finally {
       clearTimeout(timer)
@@ -212,12 +213,13 @@ class Session {
     await this.delay(350)
     if (!same(ack, [0, channel])) throw new Error('100 Hz 设置未获确认')
     const actual = await read()
-    if (channel === 2 && actual === 1250) {
-      // A successful write can still leave the sensor at its idle rate.
+    if (actual === original) {
+      // Some settings take longer than the first readback delay. Verify
+      // again without sending another configuration command.
       await this.delay(1200)
       const confirmed = await read()
       if (confirmed === 10000) return
-      if (confirmed === 1250) throw Object.assign(new Error('三轴仍为 12.5 Hz'), { accReadback: 12.5 })
+      if (channel === 2 && confirmed === 1250) throw Object.assign(new Error('三轴仍为 12.5 Hz'), { accReadback: 12.5 })
     }
     if (actual !== 10000) throw new Error('100 Hz 设置未获确认')
   }
@@ -232,7 +234,11 @@ class Session {
     if (kind === 'ppg') this.opticalStatus = null
     this.active.push(kind)
     const ack = await this.command(0x030b, [2, kind === 'ppg' ? 4 : 2])
-    if (!same(ack, [0])) throw new Error('戒指拒绝开启 ' + kind.toUpperCase())
+    if (!same(ack, [0])) {
+      const error = new Error('戒指拒绝开启 ' + kind.toUpperCase())
+      error.startRefused = ack.length === 1
+      throw error
+    }
   }
 
   async stream(mask, shouldSwitch = () => false) {

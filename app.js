@@ -148,6 +148,13 @@ function resetStats() {
   sums.wearWaits=0
   sums.opticalError=0
   sums.accPending=false
+  sums.beforeFirst=0
+  sums.setupRetries=0
+  sums.releases=0
+  sums.stage='尚未连接'
+  sums.failureStep=''
+  sums.failureCause=''
+  sums.timeline=[]
   recoveryPending=false
   firstAt=lastAt=0
   connection=0
@@ -156,6 +163,20 @@ resetStats()
 function logLink(reason) {
   sums.events.unshift(clock(Date.now())+' · '+reason)
   if (sums.events.length>12) sums.events.pop()
+}
+// Copy only stage names, local times and counters. Never include device IDs,
+// sensor values, browser error strings or the raw Bluetooth traffic.
+function setupEvent(text) {
+  sums.timeline.unshift(clock(Date.now())+' · '+text)
+  sums.timeline.length=Math.min(12,sums.timeline.length)
+}
+function connectionReport() {
+  return ['R99 · '+environment().platform+' · '+(scope.mask===7?'三色':'双色')+(scope.motion?' + 三轴':''),
+    '连接尝试 '+connection+' 次，首包前失败 '+sums.beforeFirst+' 次',
+    '浏览器报告断开 '+sums.drops+' 次，网页主动重连 '+sums.releases+' 次，原连接重试 '+sums.setupRetries+' 次',
+    '当前进度 · '+sums.stage,
+    sums.failureStep?'最近启动异常 · '+sums.failureStep+' · '+sums.failureCause:'',
+    ...sums.timeline].filter(Boolean).join('\n')
 }
 function incident(reason) {
   if (sums.firstIssue) return
@@ -252,10 +273,12 @@ function battery(v, at=0) {
   $('batteryBox').title=at?'电量更新于 '+clock(at):'戒指电量'
 }
 const collector = new Collector({
-  attempt(retries) {
+  attempt(retries,cautious) {
     $('retryBar').hidden=true
     stopPulse()
     connection=retries+1
+    sums.stage='建立蓝牙连接'
+    setupEvent('第 '+connection+' 次连接'+(cautious&&scope.motion?'，先采光学':''))
     sums.previous=[null,null]
     sums.accPending=false
     renderOptions()
@@ -264,6 +287,16 @@ const collector = new Collector({
     plotLabel()
   },
   state:status,
+  stage(step) {sums.stage=step},
+  setupRetry(step) {
+    sums.setupRetries++
+    setupEvent(step+' · 原连接重试')
+    logLink(step+'，原连接重试')
+  },
+  firstPacket(ms,kind) {
+    sums.stage=(kind==='ppg'?'光学':'三轴')+'首包 '+(ms/1000).toFixed(1)+' 秒'
+    setupEvent(sums.stage)
+  },
   switched() {
     archive.finish()
     stopPulse()
@@ -298,10 +331,18 @@ const collector = new Collector({
     device=current
     if (current.id && $('autoConnect').checked) preference('device',current.id)
   },
-  problem(message,early,dropped) {
+  problem(message,early,dropped,info) {
     if (dropped) sums.drops++
-    if (!early || !recoveryPending) logLink(message)
-    if (!early && mode==='stream') recoveryPending=true
+    if (info?.released) sums.releases++
+    if (info?.beforeFirst) {
+      sums.beforeFirst++
+      sums.failureStep=info.step
+      sums.failureCause=info.cause+' · '+(info.elapsed/1000).toFixed(1)+' 秒'
+      sums.stage='首包前失败'
+      setupEvent(sums.failureStep+' · '+sums.failureCause)
+    } else if (info) setupEvent('已出波形 · '+info.cause)
+    logLink(message)
+    if (mode==='stream') recoveryPending=true
     incident(message)
     lastFailure=clock(Date.now())+' · '+message
   },
@@ -581,6 +622,13 @@ function renderStats() {
   put('arrival',lastAt?'最后收包 '+clock(lastAt,true):scope.preview?'示例仅供预览，未接收数据':'等待真实数据')
   if (!$('statsDialog').hasAttribute('open')) return
   const entries = {
+    '本次连接进度':sums.stage,
+    '最近启动失败步骤':sums.failureStep || '无',
+    '当时的连接状态':sums.failureCause || '—',
+    '首包前失败':sums.beforeFirst+' 次',
+    '原连接重试':sums.setupRetries+' 次',
+    '网页主动重连':sums.releases+' 次',
+    '浏览器报告蓝牙断开':sums.drops+' 次',
     '采集时长':duration(lastAt-firstAt),
     '授权查找':lookupReason+' · '+lookupCount+' 次',
     '光学实收通道':({5:'绿光、红外',7:'绿光、红外、红光'})[scope.traces.ppg.tag] || '等待数据',
@@ -597,7 +645,6 @@ function renderStats() {
     '光学最大间隔':sums.gaps[0]?sums.gaps[0]+' ms':'—',
     '三轴最大间隔':sums.gaps[1]?sums.gaps[1]+' ms':'—',
     '已尝试重连':Math.max(0,connection-1)+' 次',
-    '浏览器报告蓝牙断开':sums.drops+' 次',
     '未检测到佩戴 / 光学异常':sums.wearWaits+' / '+sums.opticalError+' 次',
     '三轴采样设置':!scope.motion?'关闭':sums.accPending?'回读 12.5 Hz，等待重试':'目标 100 Hz',
     '重连后恢复收包':sums.restored+' 次',
@@ -622,6 +669,20 @@ function renderStats() {
     sums.events.length?'\n最近连接事件\n'+sums.events.join('\n'):''].filter(Boolean).join('\n'))
 }
 on('diagnose',()=>{show('statsDialog');renderStats()})
+on('copyLinkLog',async()=>{
+  const text=connectionReport()
+  const area=$('linkLog')
+  try {
+    await navigator.clipboard.writeText(text)
+    area.hidden=true
+    put('copyLinkLog','已复制连接记录')
+    setTimeout(()=>put('copyLinkLog','复制连接记录'),2500)
+  } catch (_) {
+    area.value=text
+    area.hidden=false
+    area.select()
+  }
+})
 setInterval(()=>{if(!document.hidden)renderStats()},300)
 
 const urls = []

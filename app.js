@@ -325,6 +325,7 @@ const collector = new Collector({
   motionStep(text) {
     sums.accStage=text
     setupEvent(text)
+    if (sums.accPending) opticsHint()
   },
   motionRate(hz,reason,early) {
     sums.accPending=hz!==100

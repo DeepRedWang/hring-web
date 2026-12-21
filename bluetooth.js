@@ -431,7 +431,7 @@ class BrowserSession extends Session {
       } else throw Error(label+'重启后仍停包')
     }
   }
-  async pauseSilentMotion() {
+  async pauseSilentMotion(reason) {
     // A silent ACC must not tear down good PPG. Only park it after the
     // device explicitly confirms its stop. A stalled link still recovers normally.
     if (!this.api.live() || this.uncertain || !this.active.includes('ppg') ||
@@ -440,7 +440,46 @@ class BrowserSession extends Session {
     if (ack.length!==1 || ack[0]!==0) throw Error('三轴停止未确认')
     this.active=this.active.filter(k=>k!=='acc')
     delete this.last.acc
-    throw Object.assign(Error('三轴已应答但未出数'),{accSilent:true})
+    throw reason || Object.assign(Error('三轴已应答但未出数'),{accSilent:true})
+  }
+  async waitMotionFrame() {
+    const until=Date.now()+this.firstPacketWait('acc')
+    while (!this.last.acc && !this.changeRequested() && Date.now()<until) await this.delay(100)
+    if (this.changeRequested()) return false
+    if (!this.last.acc) await this.pauseSilentMotion()
+    return true
+  }
+  async wakeMotion(idleRateError) {
+    // Some sessions keep reading the idle rate after a successful SET.
+    // Try configuration once with an awake sensor, without stopping PPG.
+    // Probe samples never enter the plot, rate statistics or recording.
+    this.motionStep?.('连续回读 12.5 Hz，正在唤醒三轴')
+    this.state('采集中','光学继续采集，正在检查三轴是否能出数')
+    delete this.last.acc
+    try {
+      await super.begin('acc')
+    } catch (e) {
+      if (!e.startRefused || this.last.acc) throw e
+      this.active=this.active.filter(k=>k!=='acc')
+      throw idleRateError
+    }
+    if (!await this.waitMotionFrame()) return
+    // Wait through short optical delivery gaps before issuing another command.
+    while (!this.changeRequested() && Date.now()-this.last.ppg>=1500) {
+      if (Date.now()-this.last.ppg>=8000) throw Error('唤醒三轴时光学停包')
+      await this.delay(100)
+    }
+    if (this.changeRequested()) return
+    this.motionStep?.('收到三轴探测包，核对 100 Hz')
+    try { await this.rate(2) }
+    catch (e) {
+      if (e.accReadback!==12.5 || this.uncertain) throw e
+      return this.pauseSilentMotion(e)
+    }
+    // The first packet after changing rate can straddle both settings.
+    delete this.last.acc
+    if (!await this.waitMotionFrame()) return
+    delete this.last.acc
   }
   async waitForSensor(code) {
     const ack=await this.command(0x030b,[0,4])
@@ -637,12 +676,23 @@ class BrowserSession extends Session {
       } else if (this.configuredMotion && now-this.last.ppg<1000 &&
           (joinSoon ? this.last.ppg-first>=lead : now>=retryAt)) {
         // Never stop an active PPG stream for the ACC readback retry.
-        await this.rate(2)
+        try { await this.rate(2) }
+        catch (e) {
+          if (e.accReadback!==12.5 || !this.idleRateConfirmed || this.uncertain ||
+              this.changeRequested() || this.active.includes('acc') || !this.api.live() ||
+              Date.now()-this.last.ppg>=1500 ||
+              !this.claimMotionProbe?.()) throw e
+          await this.wakeMotion(e)
+        }
         if (this.changeRequested()) return
         this.motion=true
         this.motionHold=''
+        this.idleRateConfirmed=false
         this.motionRate?.(100)
-        await this.begin('acc')
+        if (this.active.includes('acc')) {
+          this.motionStep?.('已回读 100 Hz，等待三轴首包')
+          if (!await this.waitMotionFrame()) return
+        } else await this.begin('acc')
         if (!this.changeRequested()) await super.watchBoth(()=>this.changeRequested())
         return
       } else if (now>=this.nextBattery && now-this.last.ppg<1500 && this.connected && !this.pending) {
@@ -660,6 +710,7 @@ class BrowserSession extends Session {
       this.mask=this.requestedMask
       this.configuredMotion=this.motion=this.requestedMotion
       this.motionHold=''
+      this.idleRateConfirmed=false
       // After a pre-wave failure, keep the first critical path optical-only.
       // The user's motion preference and requested sample rate stay unchanged.
       let defer=this.cautious && this.motion
@@ -677,6 +728,7 @@ class BrowserSession extends Session {
           // the optical lead-in. Further attempts remain one minute apart.
           defer=!this.active.includes('ppg')
           this.motion=false
+          this.idleRateConfirmed=e.accReadback===12.5
           this.motionHold=e.accSilent?'三轴已应答但未出数':'三轴回读 12.5 Hz'
           this.motionRate?.(e.accReadback ?? null,this.motionHold,defer)
         }
@@ -719,6 +771,7 @@ export class Collector {
     this.retries = 0
     this.startupFailures=0
     this.lastWake=0
+    this.motionProbeUsed=false
     this.stopping = false
     await this.attempt()
   }
@@ -799,6 +852,8 @@ export class Collector {
     const s = this.active = new BrowserSession(radio, (title,detail) => {
       if (!this.stopping) h.state(title,detail)
     }, (packet,at) => {
+      // Motion becomes true only after the probe and transition frame.
+      if (packet.kind==='acc' && !s.motion) return
       if (!received) {
         received=true
         this.startupFailures=0
@@ -808,6 +863,11 @@ export class Collector {
       h.sample(packet,at)
     }, (v,t) => h.battery(v,t))
     s.cautious=this.startupFailures>0
+    s.claimMotionProbe=()=>{
+      if (this.motionProbeUsed || this.stopping) return false
+      this.motionProbeUsed=true
+      return true
+    }
     s.paused=ms=>h.paused?.(ms)
     s.incident=reason=>h.incident?.(reason)
     s.recovered=()=>h.recovered?.()

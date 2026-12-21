@@ -44,8 +44,8 @@
   </section>
   <div id="notice" hidden role="status"></div>
   <div class="row" id="retryBar" hidden>
-    <span id="retryText">正在自动重连。也可以只搜索 R99。</span>
-    <button id="freshDevice">只搜 R99</button>
+    <span id="retryText">正在自动重连原戒指，无需操作</span>
+    <button id="freshDevice">立即重试</button>
   </div>
   <div class="layout">
     <section class="panel waves" id="waves">
@@ -105,12 +105,13 @@
   <h3>选择浏览器</h3>
   <p>安卓手机请用 Chrome，Windows 电脑请用 Chrome 或 Edge。iPhone 和 iPad 请用 <a href="https://apps.apple.com/cn/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noreferrer">Bluefy</a>。从微信收到链接时，复制到对应浏览器打开。</p>
   <h3>找不到 R99 戒指？</h3>
-  <p>在手机上只保留一个采集页面。点「只搜 R99」会暂停自动重试，打开按名称过滤的列表。找不到时先关闭其他可能连接戒指的 App，靠近手机再试。</p>
+    <p>在手机上只保留一个采集页面。先关闭其他可能连接戒指的 App，再把戒指靠近手机。要换一枚戒指，可先停止采集，再点「重新选择戒指」。</p>
   <p>iPhone 上可退出 Bluefy，在系统「设置」的「蓝牙」里关闭再打开蓝牙，确认 Bluefy 有蓝牙权限。仍找不到时试着把戒指放回充电座再取出。若总要这样才能发现，请记录「收包详情」的首次异常，向厂商核实断线后的广播行为。</p>
   <button id="allDevices" class="outline">显示全部蓝牙设备</button>
   <h3>采集与重连</h3>
   <p>连接时核对 YC162R99 和固件 0.01，为启用的通道配置并回读 100 Hz。可以切换双色、三色或开关三轴，网页会短暂停采后自动恢复，并在本机记住选择。三色联采时，光学持续出数 10 秒后启动三轴。若频繁停包，可保留三色并关闭三轴，或选择双色和三轴。</p>
-  <p>看到「自动查找」或「等待重连」时无需操作。前者在查找浏览器授权记录，后者会自动重试蓝牙连接。退出网页前请点「停止采集」，等到显示「已断开」。</p>
+    <p>「自动查找」会读取浏览器保存的授权。「等待重连」会自动连接原戒指，可以等倒计时结束，或点「立即重试」，无需打开设备列表。请让网页保持在前台。</p>
+    <p>若浏览器不再提供原来的授权，请点「重新授权」或「连接戒指」再选一次。退出网页前请点「停止采集」，等到显示「已断开」。</p>
   <p>首次使用请点「连接戒指」并选择自己的 R99。网页在本机记住通过核验的设备标识。浏览器允许时，下次打开会自动连接并采集。点「停止采集」可暂停，点「开始采集」可继续。</p>
   <p>若没有弹出蓝牙列表，点「取消」，检查系统蓝牙和 Bluefy 的蓝牙权限。可用下方按钮切换搜索范围。重连失败时可点「重新选择戒指」。</p>
   <button id="byName" class="outline">只查找 R99 戒指</button>

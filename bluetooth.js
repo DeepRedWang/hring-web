@@ -687,6 +687,7 @@ export class Collector {
     this.nav=nav
     this.active = null
     this.retry = null
+    this.retryAt = 0
     this.device = null
     this.retries = 0
   }
@@ -699,6 +700,7 @@ export class Collector {
     this.motion = motion
     this.retries = 0
     this.startupFailures=0
+    this.lastWake=0
     this.stopping = false
     await this.attempt()
   }
@@ -711,6 +713,54 @@ export class Collector {
   setMotion(enabled) {
     this.motion=enabled
     if (this.active && !this.stopping) this.active.requestedMotion=enabled
+  }
+  clearRetry() {
+    clearTimeout(this.retry)
+    this.retry=null
+    this.retryAt=0
+    this.unwatch?.()
+    this.unwatch=null
+  }
+  retryNow(source='button') {
+    // A retry always reuses the authorized handle. It never opens the chooser.
+    if (!this.retry || this.active || this.stopping) return false
+    this.clearRetry()
+    this.hooks.retrying?.(source)
+    this.attempt()
+    return true
+  }
+  scheduleRetry(seconds,listen) {
+    const device=this.device
+    const timer=this.retry=setTimeout(()=>{
+      if (this.retry===timer) this.retryNow('timer')
+    },seconds*1000)
+    const start=Date.now()
+    this.retryAt=start+seconds*1000
+    // A watch is only an accelerator. Some browsers expose getDevices()
+    // without allowing per-device advertisement events. Keep the timer.
+    if (!listen || !device.id || typeof device.watchAdvertisements!=='function' ||
+        typeof AbortController!=='function' || start-this.lastWake<8000) return
+    const controller=new AbortController()
+    let quietTimer
+    const wake=event=>{
+      if (this.retry!==timer || quietTimer || this.stopping ||
+          (event.device && event.device.id!==device.id)) return
+      // Allow the previous native disconnect to finish, even on a fast beacon.
+      quietTimer=setTimeout(()=>{
+        if (this.retry!==timer || this.stopping) return
+        this.lastWake=Date.now()
+        this.retryNow('nearby')
+      },Math.max(0,start+1400-Date.now()))
+    }
+    const cleanup=this.unwatch=()=>{
+      clearTimeout(quietTimer)
+      try {device.removeEventListener('advertisementreceived',wake)} catch (_) {}
+      controller.abort()
+    }
+    try {
+      device.addEventListener('advertisementreceived',wake)
+      Promise.resolve(device.watchAdvertisements({signal:controller.signal})).catch(cleanup)
+    } catch (_) { cleanup() }
   }
   async attempt() {
     const h = this.hooks
@@ -748,7 +798,7 @@ export class Collector {
     s.motionRate=hz=>h.motionRate?.(hz)
     s.switched=()=>h.switched?.()
     h.attempt(this.retries,s.cautious)
-    let message = '', retry = false
+    let message = '', retry = false, waitForDevice = false
     try {
       await s.connect()
       s.check()
@@ -761,6 +811,7 @@ export class Collector {
         retry = !e.permanent && !e.auth
         const linked=!!radio.linked
         const disconnected=linked && radio.device.gatt.connected===false
+        waitForDevice=!linked || disconnected || !!radio.dropped
         if (disconnected) s.connected=false
         const released=retry && linked && !radio.dropped && !disconnected
         const cause=radio.dropped?'浏览器报告蓝牙断开':disconnected?'浏览器显示蓝牙已断开':
@@ -779,20 +830,21 @@ export class Collector {
       radio.dispose()
       this.active = null
       if (retry && !this.stopping) {
-        const seconds = this.startupFailures ?
-          [3,6,12,20,30][Math.min(4,this.startupFailures-1)] : [3,5,8,12][Math.min(3,this.retries)]
+        if (this.device.id && this.device.id===radio.device.id) this.device=radio.device
+        const delays=waitForDevice?[3,5,8,10,10]:[3,6,12,20,30]
+        const seconds = this.startupFailures ? delays[Math.min(4,this.startupFailures-1)] :
+          [3,5,8,12][Math.min(3,this.retries)]
         this.retries++
-        this.retry = setTimeout(() => { this.retry = null; this.attempt() }, seconds*1000)
-        h.state('等待重连',message + '，' + seconds + ' 秒后重试')
-        h.reselect?.(true)
+        this.scheduleRetry(seconds,waitForDevice)
+        h.state('等待重连',message)
+        h.retryWait?.(this.device)
       } else h.end(message || (clean ? '已断开连接，可重新开始采集' : '已断开，未收到完整停采确认'))
     }
   }
   stop() {
     this.stopping = true
     if (this.retry) {
-      clearTimeout(this.retry)
-      this.retry = null
+      this.clearRetry()
       this.hooks.end('已暂停自动重连')
     } else if (this.active) {
       this.active.cancelled = true

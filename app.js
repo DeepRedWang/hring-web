@@ -80,10 +80,15 @@ viewport.addEventListener('touchmove',e=>{
 function fromSwipe(e) {return e?.detail>0 && Date.now()-swipedAt<500}
 
 const activeKey='hring.active'
+const releaseKey='hring.releaseTime'
 let leaving=false, interrupted=false
+let restoreAfter=0
 // This tab's marker contains no device identifier or sensor readings.
 try {
   interrupted=sessionStorage.getItem(activeKey)==='1'
+  const released=Number(sessionStorage.getItem(releaseKey))
+  if (interrupted && released>0 && released<=Date.now()) restoreAfter=released+1500
+  sessionStorage.removeItem(releaseKey)
   sessionStorage.removeItem(activeKey)
 } catch (_) {}
 function markActive(active) {
@@ -172,6 +177,7 @@ function setupEvent(text) {
 }
 function connectionReport() {
   return ['R99 · '+environment().platform+' · '+(scope.mask===7?'三色':'双色')+(scope.motion?' + 三轴':''),
+    '授权查找 · '+lookupReason+' · '+lookupCount+' 次',
     '连接尝试 '+connection+' 次，首包前失败 '+sums.beforeFirst+' 次',
     '浏览器报告断开 '+sums.drops+' 次，网页主动重连 '+sums.releases+' 次，原连接重试 '+sums.setupRetries+' 次',
     '当前进度 · '+sums.stage,
@@ -346,9 +352,15 @@ const collector = new Collector({
     incident(message)
     lastFailure=clock(Date.now())+' · '+message
   },
-  reselect(active) {
-    put('retryText','正在自动重连。也可以只搜索 R99。')
-    $('retryBar').hidden=!active
+  retryWait(current) {
+    device=current
+    put('freshDevice','立即重试')
+    $('retryBar').hidden=false
+    showRetryTime()
+  },
+  retrying(source) {
+    const reason=({nearby:'收到原戒指广播',button:'手动提前重试',visible:'页面回到前台',available:'蓝牙恢复可用'})[source]
+    if (reason) setupEvent(reason+'，重连原戒指')
   },
   sample(wave,at) {
     if (wave.kind==='ppg' && sums.waitingForSensor) {
@@ -392,6 +404,12 @@ const collector = new Collector({
     wake()
   }
 })
+function showRetryTime() {
+  if (!collector.retry || $('retryBar').hidden) return
+  const seconds=Math.max(1,Math.ceil((collector.retryAt-Date.now())/1000))
+  const name=device?.name?.trim() || '原戒指'
+  put('retryText',name+' · '+seconds+' 秒后自动重连，无需操作')
+}
 function finishChoice() {
   clearTimeout(pendingChoice?.hint)
   clearTimeout(pendingChoice?.timeout)
@@ -419,11 +437,19 @@ async function restore() {
     return
   }
   const token=++lookupToken, id=preference('device') || ''
-  lookupCount++
   if (id) {
     pendingChoice={}
     controls('restore')
   }
+  // On a reload, pagehide just released this tab's native GATT connection.
+  // Wait briefly before retrieving the handle so we don't race that release.
+  if (id && Date.now()<restoreAfter) {
+    status('自动查找','正在恢复上次连接，无需重新选择')
+    autoPending=true
+    lookupTimer=setTimeout(restore,restoreAfter-Date.now())
+    return
+  }
+  lookupCount++
   status('自动查找','正在查找已授权的戒指')
   const known=await authorizedRing(navigator,id,reason=>{
     if (lookupToken===token) lookupReason=reason
@@ -431,13 +457,14 @@ async function restore() {
   if (lookupToken!==token) return
   if (document.hidden || leaving) {autoPending=true;return}
   if (!known) {
-    if (id && typeof navigator.bluetooth.getDevices==='function') {
-      put('retryText','尚未取回戒指授权。可直接搜索附近的 R99。')
-      $('retryBar').hidden=false
-    }
     const retry=typeof navigator.bluetooth.getDevices==='function' &&
       (id || lookupCount<3) && lookupReason!=='有多枚已授权的 R99'
     if (retry) {
+      if (id && lookupCount>=3) {
+        put('retryText','暂未取回上次授权，仍在自动查找。授权已清除时可重新选择。')
+        put('freshDevice','重新授权')
+        $('retryBar').hidden=false
+      }
       const seconds=[2,5,10,15][Math.min(3,lookupCount-1)]
       autoPending=true
       lookupTimer=setTimeout(restore,seconds*1000)
@@ -451,9 +478,9 @@ async function restore() {
   if (id) {finishChoice();controls('idle')}
   device=known
   put('deviceName',device.name?.trim() || 'R99 戒指')
-  begin()
+  begin(false,false,true)
 }
-async function begin(all=onApple(navigator), repick=false) {
+async function begin(all=onApple(navigator), repick=false, restored=false) {
   if (mode!=='idle') return
   stopLookup()
   $('retryBar').hidden=true
@@ -497,6 +524,7 @@ async function begin(all=onApple(navigator), repick=false) {
     }
   }
   resetStats()
+  if (restored) setupEvent('已自动取回授权，无需选择设备')
   lastFailure=''
   controls('stream')
   markActive(true)
@@ -515,10 +543,10 @@ on('byName',()=>{close('helpDialog');begin(false,true)})
 on('selectAgain',()=>{close('statsDialog');begin(undefined,true)})
 on('freshDevice',e=>{
   if (fromSwipe(e)) return
-  // Both paths must stop before starting the picker in this same user gesture.
-  if (collector.retry) collector.stop()
-  else if (mode==='restore') cancelChoice()
-  else if (mode!=='idle') return
+  if (collector.retry) {collector.retryNow();return}
+  // Only the explicit reauthorization action may launch the system chooser.
+  if (mode!=='restore' || lookupCount<3) return
+  cancelChoice()
   device=null
   begin(false,true)
 })
@@ -601,18 +629,38 @@ function zoom() {
 }
 on('expandPlot',zoom)
 document.addEventListener('keydown',e=>{if(e.key==='Escape' && document.body.classList.contains('zoom')) zoom()})
+function resumeConnection(source) {
+  if (leaving || document.hidden) return
+  if (collector.retry) collector.retryNow(source)
+  else if (autoPending) restore()
+}
 document.addEventListener('visibilitychange',()=>{
   if (document.hidden) {
     if(mode==='stream') sums.hidden++
     archive.flush()
-  } else {scope.resize();renderStats();restore()}
+  } else {scope.resize();renderStats();resumeConnection('visible')}
   wake()
 })
+try {
+  navigator.bluetooth?.addEventListener?.('availabilitychanged',event=>{
+    if (event.value===true) resumeConnection('available')
+  })
+} catch (_) { /* Some mobile bridges only implement device events. */ }
+window.addEventListener('pageshow',e=>{if(e.persisted) resumeConnection('visible')})
 window.addEventListener('pagehide',e=>{
   archive.flush()
-  if(!e.persisted) {leaving=true;stopLookup();finishChoice();collector.leavePage()}
+  if(!e.persisted) {
+    if (mode==='stream' && collector.active) {
+      try {sessionStorage.setItem(releaseKey,String(Date.now()))} catch (_) {}
+    }
+    leaving=true
+    stopLookup()
+    finishChoice()
+    collector.leavePage()
+  }
 })
 function renderStats() {
+  showRetryTime()
   const now=Date.now()
   if (oxygenEstimate && now-scope.traces.ppg.end>1100) clearOxygen('等待连续数据')
   if (pulseAt && now-scope.traces.ppg.end>2000) {pulseAt=0;put('bpm','—')}
@@ -761,5 +809,5 @@ controls('idle')
 clearOxygen('等待三色波形')
 renderOptions()
 status('未连接','连接后自动开始采集')
-notice(environment().issue || (interrupted?'上次采集未正常结束，页面已重新载入。请重新连接戒指。':''))
+notice(environment().issue || (interrupted?'页面已重新载入。'+($('autoConnect').checked?'正在检查上次的连接授权。':'自动连接已关闭。'):''))
 restore()

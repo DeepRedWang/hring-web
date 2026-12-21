@@ -263,6 +263,12 @@ class Session {
       while (this.last.ppg - first < 10000) {
         if (shouldSwitch()) return
         if (Date.now() - this.last.ppg >= 8000) {
+          if (!(this.opticalStatus > 0) && this.powerState === 1 && this.motionWhileLow) {
+            await this.motionWhileLow()
+            if (shouldSwitch()) return
+            first = this.last.ppg
+            continue
+          }
           if (!(this.opticalStatus > 0 && this.waitForSensor)) throw new Error('三色 PPG 停包，可直接切换双色')
           if (!await this.waitForSensor(this.opticalStatus)) return
           await this.begin('ppg')

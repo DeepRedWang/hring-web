@@ -102,6 +102,7 @@ let lastFailure='', firstAt=0, lastAt=0, connection=0, archiveReady=false
 let pendingChoice=null, autoPending=true
 let lookupTimer, lookupCount=0, lookupReason='未检查', lookupToken=0
 let recoveryPending=false
+let confirmSession=null
 let sums = {}
 let pulseTimer, pulseAt=0, pulseCheck=0
 let oxygenEstimate=null
@@ -322,6 +323,10 @@ const collector = new Collector({
   incident(reason) {incident(reason);logLink(reason+'，尝试保持原连接')},
   recovered() {logLink('原连接恢复收包')},
   restarting() {logLink('设备状态应答正常，在原连接上重启采集')},
+  ringRestart(message) {
+    logLink(message)
+    setupEvent(message)
+  },
   motionStep(text) {
     sums.accStage=text
     setupEvent(text)
@@ -686,6 +691,8 @@ function renderStats() {
   put('elapsed',duration(lastAt-firstAt))
   put('arrival',lastAt?'最后收包 '+clock(lastAt,true):scope.preview?'示例仅供预览，未接收数据':'等待真实数据')
   if (!$('statsDialog').hasAttribute('open')) return
+  $('motionRecovery').hidden=!collector.canRestartRing()
+  if (confirmSession && (collector.active!==confirmSession || $('motionRecovery').hidden)) clearRebootConfirmation()
   const entries = {
     '本次连接进度':sums.stage,
     '最近启动失败步骤':sums.failureStep || '无',
@@ -734,7 +741,31 @@ function renderStats() {
     lastFailure?'最近提示 · '+lastFailure:'',
     sums.events.length?'\n最近连接事件\n'+sums.events.join('\n'):''].filter(Boolean).join('\n'))
 }
-on('diagnose',()=>{show('statsDialog');renderStats()})
+function clearRebootConfirmation() {
+  confirmSession=null
+  $('rebootRing').hidden=false
+  $('rebootConfirm').hidden=true
+}
+on('diagnose',()=>{clearRebootConfirmation();show('statsDialog');renderStats()})
+$('statsDialog').addEventListener('close',clearRebootConfirmation)
+on('cancelReboot',clearRebootConfirmation)
+on('rebootRing',e=>{
+  if (!e?.isTrusted || !collector.canRestartRing()) return
+  confirmSession=collector.active
+  $('rebootRing').hidden=true
+  $('rebootConfirm').hidden=false
+})
+on('confirmReboot',e=>{
+  if (!e?.isTrusted || !confirmSession || collector.active!==confirmSession) return
+  clearRebootConfirmation()
+  if (!collector.requestRingRestart()) {
+    put('lastError','连接状态已变化，未发送重启指令。')
+    return
+  }
+  close('statsDialog')
+  setupEvent('已确认普通重启，准备停采')
+  status('重启中','正在等待本次蓝牙操作完成')
+})
 on('copyLinkLog',async()=>{
   const text=connectionReport()
   const area=$('linkLog')

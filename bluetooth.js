@@ -263,7 +263,7 @@ export class WebGatt {
       const view=new DataView(o.value), op=view.getUint16(0)
       const sensor=view.getUint8(4)===2?'三轴':'光学'
       this.stage(({0x0200:'读取电量和固件',0x0203:'核对型号',0x030a:'读取'+sensor+'采样率',
-        0x03f8:'设置'+sensor+'采样率',0x03f9:'设置光学通道',
+        0x03f8:'设置'+sensor+'采样率',0x03f9:'设置光学通道',0x0316:'按用户确认重启戒指',
         0x030b:(view.getUint8(4)?'开启':'停止')+(view.getUint8(5)===2?'三轴':'光学')+'上传'})[op] || '写入蓝牙指令')
       const c = this.chars.get(COMMAND)
       this.writeState='pending'
@@ -325,6 +325,10 @@ export class WebGatt {
 // Web-only recovery. Setup reads can retry after the native operation
 // settles. Never replay a mutating command on a missing response.
 class BrowserSession extends Session {
+  showBattery(info) {
+    this.powerState=info && isInfo(info) && info[5]<=100 && (info[4]!==0 || info[5]>0) ? info[4] : null
+    super.showBattery(info)
+  }
   firstPacketWait(kind) {
     // Three-color optical startup alone has taken over 6s after the ACK on R99.
     // Allow time for BLE delivery without restarting the sensor mid-startup.
@@ -575,6 +579,61 @@ class BrowserSession extends Session {
       }
     }
   }
+  async motionWhileLow() {
+    // On low power the optical start can be acknowledged without producing
+    // a single frame. Leave the shared notification subscription intact.
+    if (this.active.includes('ppg')) {
+      this.state('等待数据','光学暂未出数，正在核对戒指电量和连接')
+      const info=await this.command(0x0200,[71,67]).catch(()=>null)
+      this.check()
+      if (!info || !isInfo(info)) {
+        this.uncertain=true
+        throw Error('光学停包，无法确认戒指状态')
+      }
+      this.showBattery(info)
+      if (this.changeRequested()) return
+      if (this.powerState===2 || this.powerState===3) return this.waitOffDock()
+      if (this.powerState!==1 || this.opticalStatus>0) {
+        this.restartRequested=true
+        return
+      }
+      if (this.last.ppg && Date.now()-this.last.ppg<8000) return
+      const ack=await this.command(0x030b,[0,4])
+      if (ack.length!==1 || ack[0]!==0) throw Error('光学停止未确认')
+      this.active=this.active.filter(k=>k!=='ppg')
+      delete this.last.ppg
+    }
+    if (this.changeRequested()) return
+    await this.rate(2)
+    if (this.changeRequested()) return
+    await this.begin('acc')
+    if (this.changeRequested()) return
+    this.state('采集中','戒指电量低，光学未出数。三轴正常，请给戒指充电。')
+    let checkAt=Date.now()+20000
+    while (!this.changeRequested()) {
+      await this.delay(350)
+      if (this.changeRequested()) return
+      const now=Date.now()
+      if (now-this.last.acc>12000) throw Error('低电量，三轴已停包')
+      if (now<checkAt || now-this.last.acc>=2000) continue
+      const info=await this.command(0x0200,[71,67])
+      if (!isInfo(info)) throw Error('无法确认戒指充电状态')
+      this.showBattery(info)
+      if (this.powerState===0) {
+        this.restartRequested=true
+        return
+      }
+      if (this.powerState===2 || this.powerState===3) {
+        const ack=await this.command(0x030b,[0,2])
+        if (ack.length!==1 || ack[0]!==0) throw Error('三轴停止未确认')
+        this.active=this.active.filter(k=>k!=='acc')
+        delete this.last.acc
+        await this.waitOffDock()
+        return
+      }
+      checkAt=Date.now()+20000
+    }
+  }
   async begin(kind) {
     const optical=kind==='ppg', label=optical?'光学':'三轴'
     if (!optical && this.active.includes('acc')) {
@@ -600,6 +659,7 @@ class BrowserSession extends Session {
           await this.waitOffDock()
           return
         }
+        if (info[4]===1 && this.motion) return this.motionWhileLow()
         if (info[4]!==0) throw e
         this.state('等待数据','戒指暂未接受光学启动，保留连接，稍后再试一次')
         await this.delay(3000)
@@ -616,6 +676,8 @@ class BrowserSession extends Session {
       if (optical && retries===1 && !this.last.ppg && !(this.opticalStatus>0) && !this.changeRequested())
         await this.waitForLateOptics()
       if (this.last[kind] || this.changeRequested()) return
+      if (optical && this.motion && this.powerState===1 && !(this.opticalStatus>0))
+        return this.motionWhileLow()
       if (optical && this.opticalStatus>0) {
         if (!await this.waitForSensor(this.opticalStatus)) return
         retries=0
@@ -647,7 +709,36 @@ class BrowserSession extends Session {
     }
   }
   changeRequested() {
-    return this.restartRequested || this.mask!==this.requestedMask || this.configuredMotion!==this.requestedMotion
+    return this.rebootRequested || this.restartRequested || this.mask!==this.requestedMask || this.configuredMotion!==this.requestedMotion
+  }
+  canRestartRing() {
+    return !!(this.motionFailure && !this.motion && this.configuredMotion && this.active.includes('ppg') &&
+      !this.active.includes('acc') && this.last.ppg && Date.now()-this.last.ppg<2000 &&
+      this.powerState===0 && this.connected && this.api.live() && !this.changeRequested() &&
+      !this.pending && !this.uncertain && !this.cancelled && !this.ending)
+  }
+  async restartRing() {
+    this.check()
+    if (!this.rebootRequested || this.active.length || this.uncertain || !this.api.live())
+      throw Error('未满足停采条件，已取消重启')
+    if (this.restore) {
+      await this.setOptics(5)
+      this.restore=false
+    }
+    // Recheck the live device and power state after the last stop ACK.
+    const model=await this.command(0x0203,[71,80])
+    const info=await this.command(0x0200,[71,67])
+    this.check()
+    if (String.fromCharCode(...model).replace(/\0+$/,'')!=='YC162R99' || !isInfo(info) ||
+        info[4]!==0 || info[5]<1 || info[5]>100 || this.uncertain || !this.api.live())
+      throw Error('型号、电量或连接状态异常，已取消重启')
+    // YCBTClient.appShutDown(3) is the manufacturer's ordinary reboot.
+    // This action is never replayed, including on a lost acknowledgement.
+    this.rebootSent=true
+    this.rebootRequested=false
+    const ack=await this.command(0x0316,[3])
+    this.rebootConfirmed=ack.length===1 && ack[0]===0
+    if (this.rebootConfirmed) await this.delay(1000)
   }
   async opticalOnly(joinSoon=false) {
     if (!this.active.includes('ppg')) {
@@ -711,9 +802,10 @@ class BrowserSession extends Session {
       this.configuredMotion=this.motion=this.requestedMotion
       this.motionHold=''
       this.idleRateConfirmed=false
+      this.motionFailure=false
       // After a pre-wave failure, keep the first critical path optical-only.
       // The user's motion preference and requested sample rate stay unchanged.
-      let defer=this.cautious && this.motion
+      let defer=this.cautious && this.motion && this.powerState!==1
       if (defer) this.motion=false
       while (!this.changeRequested()) {
         try {
@@ -728,13 +820,15 @@ class BrowserSession extends Session {
           // the optical lead-in. Further attempts remain one minute apart.
           defer=!this.active.includes('ppg')
           this.motion=false
+          this.motionFailure=!!(e.accSilent || this.idleRateConfirmed)
           this.idleRateConfirmed=e.accReadback===12.5
           this.motionHold=e.accSilent?'三轴已应答但未出数':'三轴回读 12.5 Hz'
           this.motionRate?.(e.accReadback ?? null,this.motionHold,defer)
         }
       }
       this.check()
-      if (this.restartRequested) this.state('恢复中','戒指仍能应答，正在原连接上重启采集')
+      if (this.rebootRequested) this.state('重启中','正在停止上传并核对戒指状态')
+      else if (this.restartRequested) this.state('恢复中','戒指仍能应答，正在原连接上重启采集')
       else this.state('切换中','正在停采并切换采集通道')
       while (this.active.length) {
         const kind=this.active[this.active.length-1]
@@ -746,6 +840,7 @@ class BrowserSession extends Session {
       this.last={}
       this.parsers[STREAM]=new Frames()
       this.switched?.()
+      if (this.rebootRequested) return this.restartRing()
       // Stopping ACC can reset its rate. The next pass reads both rates back.
     }
   }
@@ -772,6 +867,7 @@ export class Collector {
     this.startupFailures=0
     this.lastWake=0
     this.motionProbeUsed=false
+    this.rebootUsed=false
     this.stopping = false
     await this.attempt()
   }
@@ -784,6 +880,15 @@ export class Collector {
   setMotion(enabled) {
     this.motion=enabled
     if (this.active && !this.stopping) this.active.requestedMotion=enabled
+  }
+  canRestartRing() {
+    return !this.rebootUsed && !this.stopping && !!this.active?.canRestartRing()
+  }
+  requestRingRestart() {
+    if (!this.canRestartRing()) return false
+    this.rebootUsed=true
+    this.active.rebootRequested=true
+    return true
   }
   clearRetry() {
     clearTimeout(this.retry)
@@ -886,7 +991,7 @@ export class Collector {
       h.verified?.(this.device)
       await s.stream(this.mask,this.motion)
     } catch (e) {
-      if (!this.stopping) {
+      if (!this.stopping && !s.rebootSent) {
         retry = !e.permanent && !e.auth
         const linked=!!radio.linked
         const disconnected=linked && radio.device.gatt.connected===false
@@ -904,6 +1009,15 @@ export class Collector {
         })
       }
     } finally {
+      if (s.rebootSent) {
+        radio.dispose()
+        s.connected=false
+        if (!this.stopping) {
+          retry=true
+          message=s.rebootConfirmed?'戒指已确认重启请求，等待恢复广播':'未收到重启确认，将重新核对设备'
+          h.ringRestart?.(message)
+        }
+      }
       let clean = false
       try { clean = await s.close() } catch (_) {}
       radio.dispose()
@@ -911,7 +1025,7 @@ export class Collector {
       if (retry && !this.stopping) {
         if (this.device.id && this.device.id===radio.device.id) this.device=radio.device
         const delays=waitForDevice?[3,5,8,10,10]:[3,6,12,20,30]
-        const seconds = this.startupFailures ? delays[Math.min(4,this.startupFailures-1)] :
+        const seconds = s.rebootSent ? 10 : this.startupFailures ? delays[Math.min(4,this.startupFailures-1)] :
           [3,5,8,12][Math.min(3,this.retries)]
         this.retries++
         this.scheduleRetry(seconds,waitForDevice)

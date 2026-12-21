@@ -153,6 +153,7 @@ function resetStats() {
   sums.wearWaits=0
   sums.opticalError=0
   sums.accPending=false
+  sums.accStage='尚未启动'
   sums.beforeFirst=0
   sums.setupRetries=0
   sums.releases=0
@@ -178,6 +179,7 @@ function setupEvent(text) {
 function connectionReport() {
   return ['R99 · '+environment().platform+' · '+(scope.mask===7?'三色':'双色')+(scope.motion?' + 三轴':''),
     '授权查找 · '+lookupReason+' · '+lookupCount+' 次',
+    '三轴状态 · '+(scope.motion?sums.accStage:'关闭'),
     '连接尝试 '+connection+' 次，首包前失败 '+sums.beforeFirst+' 次',
     '浏览器报告断开 '+sums.drops+' 次，网页主动重连 '+sums.releases+' 次，原连接重试 '+sums.setupRetries+' 次',
     '当前进度 · '+sums.stage,
@@ -287,6 +289,7 @@ const collector = new Collector({
     setupEvent('第 '+connection+' 次连接'+(cautious&&scope.motion?'，先采光学':''))
     sums.previous=[null,null]
     sums.accPending=false
+    sums.accStage='等待连接'
     renderOptions()
     battery(null)
     if(mode==='stream') scope.reset()
@@ -308,6 +311,7 @@ const collector = new Collector({
     stopPulse()
     sums.previous=[null,null]
     sums.accPending=false
+    sums.accStage='等待通道配置'
     renderOptions()
     scope.reset()
     opticsHint()
@@ -318,11 +322,16 @@ const collector = new Collector({
   incident(reason) {incident(reason);logLink(reason+'，尝试保持原连接')},
   recovered() {logLink('原连接恢复收包')},
   restarting() {logLink('设备状态应答正常，在原连接上重启采集')},
-  motionRate(hz) {
-    const pending=hz===12.5
-    if (sums.accPending!==pending)
-      logLink(pending?'三轴回读 12.5 Hz，保留光学波形，等待重试':'三轴已回读 100 Hz，正在恢复三轴上传')
-    sums.accPending=pending
+  motionStep(text) {
+    sums.accStage=text
+    setupEvent(text)
+  },
+  motionRate(hz,reason,early) {
+    sums.accPending=hz!==100
+    sums.accIdleRate=hz===12.5
+    sums.accStage=sums.accPending?reason+(early?'，光学稳定后重试':'，等待重试'):'已回读 100 Hz，正在开启三轴'
+    logLink(sums.accStage)
+    setupEvent(sums.accStage)
     renderOptions()
   },
   sensorWait(code) {
@@ -335,6 +344,7 @@ const collector = new Collector({
   },
   verified(current) {
     device=current
+    sums.accStage='等待采样率核对'
     if (current.id && $('autoConnect').checked) preference('device',current.id)
   },
   problem(message,early,dropped,info) {
@@ -363,6 +373,12 @@ const collector = new Collector({
     if (reason) setupEvent(reason+'，重连原戒指')
   },
   sample(wave,at) {
+    if (wave.kind==='acc' && sums.accStage!=='已收到三轴数据') {
+      sums.accStage='已收到三轴数据'
+      setupEvent(sums.accStage)
+    }
+    if (wave.kind==='ppg' && !sums.previous[0] && !sums.previous[1] && scope.motion && !sums.accPending)
+      sums.accStage=scope.mask===7?'等待三色光学连续出数 10 秒':'等待开启三轴'
     if (wave.kind==='ppg' && sums.waitingForSensor) {
       logLink('已重新收到光学波形')
       sums.waitingForSensor=0
@@ -564,7 +580,7 @@ on('copy',async()=>{
 })
 function opticsHint() {
   if (scope.motion && sums.accPending) {
-    put('opticsHint','三轴回读 12.5 Hz，暂不启动三轴。光学维持 100 Hz 目标，每分钟重试三轴设置。')
+    put('opticsHint',sums.accStage+'。光学继续采集，三轴仍以 100 Hz 为目标。')
     return
   }
   const wanted=scope.mask===7?'三色':'双色'
@@ -694,7 +710,8 @@ function renderStats() {
     '三轴最大间隔':sums.gaps[1]?sums.gaps[1]+' ms':'—',
     '已尝试重连':Math.max(0,connection-1)+' 次',
     '未检测到佩戴 / 光学异常':sums.wearWaits+' / '+sums.opticalError+' 次',
-    '三轴采样设置':!scope.motion?'关闭':sums.accPending?'回读 12.5 Hz，等待重试':'目标 100 Hz',
+    '三轴采样设置':!scope.motion?'关闭':sums.accPending&&sums.accIdleRate?'回读 12.5 Hz':'目标 100 Hz',
+    '三轴接收状态':scope.motion?sums.accStage:'关闭',
     '重连后恢复收包':sums.restored+' 次',
     '采集中切到后台':sums.hidden+' 次',
     '网页计时延迟超过 1 秒':sums.pause?'最长 '+(sums.pause/1000).toFixed(1)+' 秒':'未记录',

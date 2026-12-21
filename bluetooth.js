@@ -425,10 +425,22 @@ class BrowserSession extends Session {
     const until=Date.now()+this.firstPacketWait(kind)
     while (!this.last[kind] && !this.changeRequested() && Date.now()<until) await this.delay(100)
     if (!this.last[kind] && !this.changeRequested()) {
+      if (!optical) return this.pauseSilentMotion()
       if (optical && this.opticalStatus>0) {
         if (await this.waitForSensor(this.opticalStatus)) await this.begin(kind)
       } else throw Error(label+'重启后仍停包')
     }
+  }
+  async pauseSilentMotion() {
+    // A silent ACC must not tear down good PPG. Only park it after the
+    // device explicitly confirms its stop. A stalled link still recovers normally.
+    if (!this.api.live() || this.uncertain || !this.active.includes('ppg') ||
+        !this.last.ppg || Date.now()-this.last.ppg>=2000) throw Error('重启后仍未收到三轴数据')
+    const ack=await this.command(0x030b,[0,2])
+    if (ack.length!==1 || ack[0]!==0) throw Error('三轴停止未确认')
+    this.active=this.active.filter(k=>k!=='acc')
+    delete this.last.acc
+    throw Object.assign(Error('三轴已应答但未出数'),{accSilent:true})
   }
   async waitForSensor(code) {
     const ack=await this.command(0x030b,[0,4])
@@ -555,6 +567,7 @@ class BrowserSession extends Session {
         continue
       }
       this.api.stage('等待'+label+'首包')
+      if (!optical) this.motionStep?.('已回读 100 Hz，等待三轴首包')
       this.state('等待数据',(retries?'已重启通道，':'已确认 100 Hz，')+'等待'+label+'首包')
       const start=Date.now()
       while (!this.last[kind] && !this.changeRequested() && Date.now()-start<this.firstPacketWait(kind)) {
@@ -569,7 +582,8 @@ class BrowserSession extends Session {
         retries=0
         continue
       }
-      if (retries>=(optical?2:1)) throw Error('重启后仍未收到'+label+'数据')
+      if (!optical && retries>=1) return this.pauseSilentMotion()
+      if (retries>=2) throw Error('重启后仍未收到'+label+'数据')
       retries++
       if (retries===1) this.api.repair?.('等待'+label+'首包')
       this.state('恢复中',label+'没有出数，正在单独重启该通道')
@@ -608,8 +622,8 @@ class BrowserSession extends Session {
     }
     if (this.changeRequested()) return
     const lead=this.mask===7?10000:2000
-    const detail=joinSoon?'已收到光学波形，连续出数 '+lead/1000+' 秒后加入三轴':
-      this.configuredMotion?'光学正常，三轴回读 12.5 Hz，稍后自动重试 100 Hz':'仅采光学，三轴已关闭'
+    const detail=joinSoon?'已收到光学波形，连续出数 '+lead/1000+' 秒后'+(this.motionHold?'重试三轴':'加入三轴'):
+      this.configuredMotion?'光学正常，'+this.motionHold+'，稍后自动重试':'仅采光学，三轴已关闭'
     this.state('采集中',detail)
     let first=this.last.ppg
     const retryAt=Date.now()+60000
@@ -626,6 +640,7 @@ class BrowserSession extends Session {
         await this.rate(2)
         if (this.changeRequested()) return
         this.motion=true
+        this.motionHold=''
         this.motionRate?.(100)
         await this.begin('acc')
         if (!this.changeRequested()) await super.watchBoth(()=>this.changeRequested())
@@ -644,6 +659,7 @@ class BrowserSession extends Session {
       this.restartRequested=false
       this.mask=this.requestedMask
       this.configuredMotion=this.motion=this.requestedMotion
+      this.motionHold=''
       // After a pre-wave failure, keep the first critical path optical-only.
       // The user's motion preference and requested sample rate stay unchanged.
       let defer=this.cautious && this.motion
@@ -654,13 +670,15 @@ class BrowserSession extends Session {
           else await this.opticalOnly(defer)
           break
         } catch (e) {
-          // Only a valid ACK and two identical known idle-rate replies allow
-          // this path. A GATT error or unexpected value must still propagate.
-          if (e.accReadback!==12.5 || this.active.includes('acc') || this.uncertain) throw e
+          // Only a verified idle rate or a confirmed stop permits deferral.
+          if ((e.accReadback!==12.5 && !e.accSilent) || this.active.includes('acc') || this.uncertain) throw e
           this.check()
-            defer=false
+          // If setup failed before PPG was enabled, try again once after
+          // the optical lead-in. Further attempts remain one minute apart.
+          defer=!this.active.includes('ppg')
           this.motion=false
-          this.motionRate?.(12.5)
+          this.motionHold=e.accSilent?'三轴已应答但未出数':'三轴回读 12.5 Hz'
+          this.motionRate?.(e.accReadback ?? null,this.motionHold,defer)
         }
       }
       this.check()
@@ -795,7 +813,8 @@ export class Collector {
     s.recovered=()=>h.recovered?.()
     s.sensorWait=code=>h.sensorWait?.(code)
     s.restarting=()=>h.restarting?.()
-    s.motionRate=hz=>h.motionRate?.(hz)
+    s.motionRate=(...args)=>h.motionRate?.(...args)
+    s.motionStep=text=>h.motionStep?.(text)
     s.switched=()=>h.switched?.()
     h.attempt(this.retries,s.cautious)
     let message = '', retry = false, waitForDevice = false

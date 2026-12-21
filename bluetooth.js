@@ -39,6 +39,7 @@ export function deviceProblem(device) {
 function readable(e) {
   if (typeof e==='string' && e.trim()) return e.slice(0,140)
   if (!e) return '浏览器未返回错误详情'
+  if (e.message==='createBLEConnection 超时') return '蓝牙连接超时，请靠近戒指并断开其他采集端'
   if (e.name === 'NotFoundError') return '没有找到匹配的蓝牙服务或特征，请重新选择 R99 戒指'
   if (e.name === 'SecurityError' || e.name === 'NotAllowedError') return '请在系统设置和浏览器中允许蓝牙访问'
   if (e.name === 'NetworkError') return '蓝牙通信中断，请靠近戒指并断开其他采集端'
@@ -71,7 +72,7 @@ export async function authorizedRing(nav, id='', report=()=>{}, timeout=1600) {
     const rings=allowed.filter(d=>d?.id && !deviceProblem(d))
     if (id) {
       const known=rings.find(d=>d.id===id)
-      report(known?'已取回上次授权的戒指':'未取回上次授权的戒指')
+      report(known?'已取回上次授权的戒指':'未取回上次授权的戒指',!known)
       return known || null
     }
     // Upgrade from pages that did not persist a device ID. Require one
@@ -173,18 +174,40 @@ export class WebGatt {
     })
   }
   async openLink() {
-    if (this.retry) {
+    if (this.retry && this.device.id) {
       this.stage('重新获取已授权设备')
-      if (this.device.id) this.device=await authorizedRing(this.nav,this.device.id) || this.device
+      const granted=await authorizedRing(this.nav,this.device.id,(reason,missing)=>{
+        this.missingGrant=!!missing
+        if (!this.closed) this.grant?.(reason)
+      },this.apple?2600:1600)
+      if (this.closed) return
+      // A completed list without our ID differs from an unsupported API.
+      // Never keep connecting a revoked handle or guess by device name.
+      if (this.missingGrant) throw Error('未取回原戒指的授权')
+      if (granted) this.device=granted
     }
     if (this.closed) return
-    this.stage('建立蓝牙连接')
+    if (this.inBackground?.()) throw Error('返回前台后重连')
     this.key=this.device.id || this.device.gatt
+    // Only a retry of our own failed session may clear a stale native link.
+    // Never disconnect on a normal visibility change with a working stream.
+    if (this.apple && this.retry && this.device.gatt.connected===true && !owners.has(this.key)) {
+      this.stage('释放上次蓝牙连接')
+      releaseLink(this.device.gatt)
+      await pause(650)
+      if (this.closed) return
+      if (this.inBackground?.()) throw Error('返回前台后重连')
+    }
+    this.stage('建立蓝牙连接')
     owners.set(this.key,this)
     this.device.addEventListener('gattserverdisconnected',this.onDisconnect)
     this.connecting=true
     let server
     try {server=await this.device.gatt.connect()}
+    catch (e) {
+      this.openFailed=!['NotAllowedError','SecurityError'].includes(e?.name)
+      throw e
+    }
     finally {this.connecting=false}
     if (this.closed || this.dropped) {
       if (this.closed && !owners.has(this.key) && this.device.gatt.connected!==false)
@@ -194,6 +217,7 @@ export class WebGatt {
     this.server = typeof server?.getPrimaryService==='function' ? server : this.device.gatt
     this.linked=true
     if (this.apple) await pause(this.retry?650:320)
+    this.sawConnected=this.device.gatt.connected===true
   }
   getBLEDeviceServices(o) {
     this.invoke(o, async () => {
@@ -299,7 +323,8 @@ export class WebGatt {
     this.chars.clear()
     if (owners.get(this.key)===this) {
       owners.delete(this.key)
-      if (!this.dropped && (this.connecting || this.device.gatt.connected!==false)) releaseLink(this.device.gatt)
+      if (!this.dropped && (this.connecting || this.device.gatt.connected!==false ||
+          (this.apple && this.openFailed))) releaseLink(this.device.gatt)
     }
   }
   async closeBLEConnection(o) {
@@ -325,6 +350,29 @@ export class WebGatt {
 // Web-only recovery. Setup reads can retry after the native operation
 // settles. Never replay a mutating command on a missing response.
 class BrowserSession extends Session {
+  hold() {
+    // Incoming notifications still reach the archive. Only the control loop
+    // waits: background timers cannot tell a frozen web view from a dead ring.
+    if (!this.held && !this.ending) this.held=new Promise(resolve=>{this.unhold=resolve})
+  }
+  resume() {
+    this.unhold?.()
+    this.held=this.unhold=null
+    if (this.cancelled || this.ending || this.lost) return
+    this.checkNativeConnection()
+    if (this.active.length) this.returnedAt=Date.now()
+  }
+  checkNativeConnection() {
+    // Some web views deliver neither a lifecycle event nor a disconnect
+    // callback. Trust a previously observed true -> false transition.
+    if (!this.connected || !this.api.sawConnected || this.api.device.gatt.connected!==false) return
+    this.retrySoon=true
+    this.changed({deviceId:this.deviceId,connected:false})
+  }
+  async waitForForeground() {
+    while (this.held && !this.ending && !this.cancelled && !this.lost) await this.held
+    if (!this.ending) this.check()
+  }
   showBattery(info) {
     this.powerState=info && isInfo(info) && info[5]<=100 && (info[4]!==0 || info[5]>0) ? info[4] : null
     super.showBattery(info)
@@ -337,12 +385,20 @@ class BrowserSession extends Session {
   async delay(ms) {
     const before=Date.now()
     await super.delay(ms)
+    if (this.held) await this.waitForForeground()
+    const latest=Math.max(this.last.ppg || 0,this.last.acc || 0)
+    if (latest && Date.now()-latest>1500) {
+      this.checkNativeConnection()
+      this.check()
+    }
     // A suspended web view can run expired timers ahead of queued BLE events.
     // Give those callbacks a turn even while waiting for a channel's first frame.
     const late=Date.now()-before-ms
-    if (late>1000 && this.active.length && !this.ending) {
-      this.paused?.(late)
+    if ((late>1000 || (this.returnedAt>before && Date.now()-this.last.ppg>8000)) &&
+        this.active.length && !this.ending) {
+      if (late>1000) this.paused?.(late)
       await super.delay(1500)
+      if (this.held) await this.waitForForeground()
     }
   }
   async onStall(now) {
@@ -363,7 +419,24 @@ class BrowserSession extends Session {
     const resumed=()=>Date.now()-oldest()<8000
     this.state('等待数据',reason+'，等待延迟的数据')
     await super.delay(1500)
+    if (this.held) await this.waitForForeground()
     if (this.changeRequested()) return
+    if (allQuiet && !resumed() && live() && this.returnedAt && latest()<=this.returnedAt) {
+      // Probe the control channel once, before touching a notification
+      // subscription on a possibly defunct native connection.
+      this.returnedAt=0
+      this.state('恢复中','已回到前台，正在确认戒指能否应答')
+      const info=await this.command(0x0200,[71,67]).catch(()=>null)
+      this.check()
+      if (!info || !isInfo(info)) {
+        if (!resumed()) {
+          this.uncertain=true
+          this.retrySoon=true
+          throw Error('回到前台后戒指未应答')
+        }
+      } else this.showBattery(info)
+      if (this.changeRequested()) return
+    }
     // A valid wear report still reaches us over the control characteristic.
     // Preserve the link and any live ACC upload while waiting for contact.
     if (!resumed() && live() && this.opticalStatus>0 && (!this.motion || Date.now()-this.last.acc<4000)) {
@@ -519,6 +592,7 @@ class BrowserSession extends Session {
     return !this.changeRequested()
   }
   async command(op,payload) {
+    if (this.held && !this.ending) await this.waitForForeground()
     const setup=!this.ending && !this.test && !this.active.length
     if (setup && this.cautious) await this.delay(180)
     try {
@@ -865,6 +939,8 @@ export class Collector {
     this.motion = motion
     this.retries = 0
     this.startupFailures=0
+    this.afterBackground=false
+    this.offerSearch=false
     this.lastWake=0
     this.motionProbeUsed=false
     this.rebootUsed=false
@@ -890,8 +966,39 @@ export class Collector {
     this.active.rebootRequested=true
     return true
   }
+  background() {
+    if (this.backgrounded) return
+    this.backgrounded=true
+    if (this.stopping) return
+    if (this.retry) {
+      this.clearRetry()
+      this.retry={}
+    }
+    this.active?.hold()
+  }
+  foreground(source='visible') {
+    const returning=this.backgrounded
+    this.backgrounded=false
+    if (this.stopping) return
+    if (returning && (this.active || this.retry)) this.afterBackground=true
+    if (this.retry) return this.retryNow(source)
+    const s=this.active
+    if (!returning || !s) return
+    s.resume()
+    if (s.lost || s.ending) s.retrySoon=true
+    // Give iOS time to dispatch a connect that completed while the page
+    // was frozen. A still-pending old connect should not block the next one.
+    if (s.api.connecting) {
+      clearTimeout(s.resumeTimer)
+      s.resumeTimer=setTimeout(()=>{
+        if (this.active!==s || this.backgrounded || this.stopping || !s.api.connecting) return
+        s.retrySoon=true
+        s.api.cancelOpen?.()
+      },1500)
+    }
+  }
   clearRetry() {
-    clearTimeout(this.retry)
+    clearTimeout(this.retry?.timer)
     this.retry=null
     this.retryAt=0
     this.unwatch?.()
@@ -899,7 +1006,7 @@ export class Collector {
   }
   retryNow(source='button') {
     // A retry always reuses the authorized handle. It never opens the chooser.
-    if (!this.retry || this.active || this.stopping) return false
+    if (!this.retry || this.active || this.stopping || this.backgrounded) return false
     this.clearRetry()
     this.hooks.retrying?.(source)
     this.attempt()
@@ -907,13 +1014,15 @@ export class Collector {
   }
   scheduleRetry(seconds,listen) {
     const device=this.device
-    const timer=this.retry=setTimeout(()=>{
+    const timer=this.retry={}
+    if (this.backgrounded) return
+    if (seconds) timer.timer=setTimeout(()=>{
       if (this.retry===timer) this.retryNow('timer')
     },seconds*1000)
     const start=Date.now()
-    this.retryAt=start+seconds*1000
-    // A watch is only an accelerator. Some browsers expose getDevices()
-    // without allowing per-device advertisement events. Keep the timer.
+    this.retryAt=seconds?start+seconds*1000:0
+    // At the retry limit, a new advertisement can still wake this exact
+    // device. There is no recurring timer on an unusable native handle.
     if (!listen || !device.id || typeof device.watchAdvertisements!=='function' ||
         typeof AbortController!=='function' || start-this.lastWake<8000) return
     const controller=new AbortController()
@@ -949,6 +1058,8 @@ export class Collector {
         if (!this.stopping && !handshake) h.state('连接中',stage)
       }
     })
+    radio.inBackground=()=>this.backgrounded
+    radio.grant=reason=>h.grant?.(reason)
     radio.repair=stage=>{
       if (this.stopping) return
       h.setupRetry?.(stage)
@@ -962,6 +1073,8 @@ export class Collector {
       if (!received) {
         received=true
         this.startupFailures=0
+        this.offerSearch=false
+        this.afterBackground=false
         s.cautious=false
         h.firstPacket?.(at-started,packet.kind)
       }
@@ -1005,10 +1118,12 @@ export class Collector {
         if (retry && !received) this.startupFailures++
         h.problem?.(message, !handshake, !!radio.dropped, {
           beforeFirst:!received, step:radio.step, elapsed:Date.now()-started, released,
-          cause:cause || (linked?'设置未通过':'尚未建立连接')
+          cause:cause || (radio.missingGrant?'未取回原授权':
+            e.message==='createBLEConnection 超时'?'蓝牙连接超时':linked?'设置未通过':'尚未建立连接')
         })
       }
     } finally {
+      clearTimeout(s.resumeTimer)
       if (s.rebootSent) {
         radio.dispose()
         s.connected=false
@@ -1025,11 +1140,18 @@ export class Collector {
       if (retry && !this.stopping) {
         if (this.device.id && this.device.id===radio.device.id) this.device=radio.device
         const delays=waitForDevice?[3,5,8,10,10]:[3,6,12,20,30]
-        const seconds = s.rebootSent ? 10 : this.startupFailures ? delays[Math.min(4,this.startupFailures-1)] :
+        const bounded=onApple(this.nav) || this.afterBackground || radio.missingGrant
+        const paused=bounded && this.startupFailures>=3
+        this.offerSearch=!!(radio.missingGrant || (this.afterBackground && this.startupFailures) ||
+          (bounded && this.startupFailures>=2))
+        let seconds = this.startupFailures ? delays[Math.min(4,this.startupFailures-1)] :
           [3,5,8,12][Math.min(3,this.retries)]
+        if (s.rebootSent) seconds=10
+        else if (paused) seconds=0
+        else if (s.retrySoon) seconds=0.5
         this.retries++
         this.scheduleRetry(seconds,waitForDevice)
-        h.state('等待重连',message)
+        h.state(paused?'重连暂停':'等待重连',message)
         h.retryWait?.(this.device)
       } else h.end(message || (clean ? '已断开连接，可重新开始采集' : '已断开，未收到完整停采确认'))
     }
@@ -1041,6 +1163,7 @@ export class Collector {
       this.hooks.end('已暂停自动重连')
     } else if (this.active) {
       this.active.cancelled = true
+      this.active.resume()
       this.active.api.cancelled=true
       this.active.api.cancelOpen?.()
       this.hooks.state('停止中','正在关闭传感器并断开连接')

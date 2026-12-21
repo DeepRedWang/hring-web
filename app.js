@@ -215,7 +215,7 @@ function status(title,detail) {
   put('status',title)
   put('detail',detail)
   $('status').className='badge'+(['已连接','采集中','测量中'].includes(title)?' good':mode==='idle'?'':' pending')
-  if (title==='等待重连') {
+  if (title==='等待重连' || title==='重连暂停') {
     stopPulse()
     archive.flush()
   }
@@ -284,6 +284,7 @@ function battery(v, at=0) {
 const collector = new Collector({
   attempt(retries,cautious) {
     $('retryBar').hidden=true
+    $('selectAgain').disabled=true
     stopPulse()
     connection=retries+1
     sums.stage='建立蓝牙连接'
@@ -298,6 +299,11 @@ const collector = new Collector({
   },
   state:status,
   stage(step) {sums.stage=step},
+  grant(reason) {
+    lookupReason=reason
+    lookupCount++
+    setupEvent('重连查找 · '+reason)
+  },
   setupRetry(step) {
     sums.setupRetries++
     setupEvent(step+' · 原连接重试')
@@ -370,7 +376,9 @@ const collector = new Collector({
   },
   retryWait(current) {
     device=current
-    put('freshDevice','立即重试')
+    $('selectAgain').disabled=false
+    put('freshDevice',collector.offerSearch?'重新搜索 R99':'立即重试')
+    if (!collector.retryAt && !collector.backgrounded) setupEvent('连续连接失败，已暂停定时重试')
     $('retryBar').hidden=false
     showRetryTime()
   },
@@ -428,9 +436,14 @@ const collector = new Collector({
 })
 function showRetryTime() {
   if (!collector.retry || $('retryBar').hidden) return
+  if (!collector.retryAt) {
+    put('retryText',collector.backgrounded?'返回前台后重连':
+      '连续 '+collector.startupFailures+' 次未收到数据，请靠近戒指再试。')
+    return
+  }
   const seconds=Math.max(1,Math.ceil((collector.retryAt-Date.now())/1000))
   const name=device?.name?.trim() || '原戒指'
-  put('retryText',name+' · '+seconds+' 秒后自动重连，无需操作')
+  put('retryText',name+' · '+seconds+' 秒后自动重连'+(collector.offerSearch?'，也可重新搜索':''))
 }
 function finishChoice() {
   clearTimeout(pendingChoice?.hint)
@@ -483,9 +496,14 @@ async function restore() {
       (id || lookupCount<3) && lookupReason!=='有多枚已授权的 R99'
     if (retry) {
       if (id && lookupCount>=3) {
-        put('retryText','暂未取回上次授权，仍在自动查找。授权已清除时可重新选择。')
+        put('retryText','无法取回原授权，请重新选择自己的 R99。')
         put('freshDevice','重新授权')
         $('retryBar').hidden=false
+        if (onApple(navigator)) {
+          autoPending=true
+          status('查找暂停',lookupReason)
+          return
+        }
       }
       const seconds=[2,5,10,15][Math.min(3,lookupCount-1)]
       autoPending=true
@@ -562,10 +580,22 @@ on('connect',e=>{
 on('help',()=>{refreshHelp();show('helpDialog')})
 on('allDevices',()=>{close('helpDialog');begin(true,true)})
 on('byName',()=>{close('helpDialog');begin(false,true)})
-on('selectAgain',()=>{close('statsDialog');begin(undefined,true)})
+function searchAgain() {
+  // stop() is synchronous in the retry state. Request the picker on the
+  // same tap, before any promise can lose the browser's user activation.
+  if (collector.retry) collector.stop()
+  if (mode!=='idle') return
+  device=null
+  begin(false,true)
+}
+on('selectAgain',()=>{close('statsDialog');searchAgain()})
 on('freshDevice',e=>{
   if (fromSwipe(e)) return
-  if (collector.retry) {collector.retryNow();return}
+  if (collector.retry) {
+    if (collector.offerSearch) searchAgain()
+    else collector.retryNow()
+    return
+  }
   // Only the explicit reauthorization action may launch the system chooser.
   if (mode!=='restore' || lookupCount<3) return
   cancelChoice()
@@ -651,18 +681,28 @@ function zoom() {
 }
 on('expandPlot',zoom)
 document.addEventListener('keydown',e=>{if(e.key==='Escape' && document.body.classList.contains('zoom')) zoom()})
+function pauseConnection() {
+  if (!collector.backgrounded && mode==='stream') {
+    sums.hidden++
+    setupEvent('切到后台，暂停定时重连')
+  }
+  collector.background()
+  archive.flush()
+}
 function resumeConnection(source) {
   if (leaving || document.hidden) return
-  if (collector.retry) collector.retryNow(source)
-  else if (autoPending) restore()
+  if (collector.backgrounded && mode==='stream') setupEvent('返回前台，检查当前连接')
+  collector.foreground(source)
+  if (autoPending) restore()
 }
 document.addEventListener('visibilitychange',()=>{
-  if (document.hidden) {
-    if(mode==='stream') sums.hidden++
-    archive.flush()
-  } else {scope.resize();renderStats();resumeConnection('visible')}
+  if (document.hidden) pauseConnection()
+  else {resumeConnection('visible');scope.resize();renderStats()}
   wake()
 })
+document.addEventListener('freeze',pauseConnection)
+document.addEventListener('resume',()=>{if (collector.backgrounded) resumeConnection('visible')})
+window.addEventListener('focus',()=>{if (collector.backgrounded) resumeConnection('visible')})
 try {
   navigator.bluetooth?.addEventListener?.('availabilitychanged',event=>{
     if (event.value===true) resumeConnection('available')
@@ -670,6 +710,7 @@ try {
 } catch (_) { /* Some mobile bridges only implement device events. */ }
 window.addEventListener('pageshow',e=>{if(e.persisted) resumeConnection('visible')})
 window.addEventListener('pagehide',e=>{
+  if (e.persisted) {pauseConnection();return}
   archive.flush()
   if(!e.persisted) {
     if (mode==='stream' && collector.active) {

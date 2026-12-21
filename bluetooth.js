@@ -290,6 +290,11 @@ export class WebGatt {
 // write completed but the reply notification never arrived. Configuration
 // commands still require the model and firmware checks in Session.connect().
 class BrowserSession extends Session {
+  firstPacketWait(kind) {
+    // Three-color optical startup alone took 5.2–5.8s after the ACK on R99.
+    // Allow time for BLE delivery without restarting the sensor mid-startup.
+    return kind==='ppg' && this.mask===7 ? 12000 : 6000
+  }
   async delay(ms) {
     const before=Date.now()
     await super.delay(ms)
@@ -353,7 +358,7 @@ class BrowserSession extends Session {
     await this.rate(optical?0:2)
     if (this.changeRequested()) return
     await super.begin(kind)
-    const until=Date.now()+6000
+    const until=Date.now()+this.firstPacketWait(kind)
     while (!this.last[kind] && !this.changeRequested() && Date.now()<until) await this.delay(100)
     if (!this.last[kind] && !this.changeRequested()) throw Error(label+'重启后仍停包')
   }
@@ -381,7 +386,7 @@ class BrowserSession extends Session {
       this.api.stage('等待'+label+'首包')
       this.state('等待数据',(n?'已重启通道，':'已确认 100 Hz，')+'等待'+label+'首包')
       const start=Date.now()
-      while (!this.last[kind] && !this.changeRequested() && Date.now()-start<6000) await this.delay(100)
+      while (!this.last[kind] && !this.changeRequested() && Date.now()-start<this.firstPacketWait(kind)) await this.delay(100)
       if (this.last[kind] || this.changeRequested()) return
       if (n) throw Error('重启后仍未收到'+label+'数据')
       this.state('恢复中',label+'没有出数，正在单独重启该通道')

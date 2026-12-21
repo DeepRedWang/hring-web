@@ -147,6 +147,7 @@ function resetStats() {
   sums={ppg:0,acc:0,jumps:[0,0],gaps:[0,0],previous:[null,null],hidden:0,pause:0,firstIssue:'',events:[],drops:0,restored:0}
   sums.wearWaits=0
   sums.opticalError=0
+  sums.accPending=false
   recoveryPending=false
   firstAt=lastAt=0
   connection=0
@@ -256,6 +257,8 @@ const collector = new Collector({
     stopPulse()
     connection=retries+1
     sums.previous=[null,null]
+    sums.accPending=false
+    renderOptions()
     battery(null)
     if(mode==='stream') scope.reset()
     plotLabel()
@@ -265,6 +268,8 @@ const collector = new Collector({
     archive.finish()
     stopPulse()
     sums.previous=[null,null]
+    sums.accPending=false
+    renderOptions()
     scope.reset()
     opticsHint()
     plotLabel()
@@ -274,6 +279,13 @@ const collector = new Collector({
   incident(reason) {incident(reason);logLink(reason+'，尝试保持原连接')},
   recovered() {logLink('原连接恢复收包')},
   restarting() {logLink('设备状态应答正常，在原连接上重启采集')},
+  motionRate(hz) {
+    const pending=hz===12.5
+    if (sums.accPending!==pending)
+      logLink(pending?'三轴回读 12.5 Hz，保留光学波形，等待重试':'三轴已回读 100 Hz，正在恢复三轴上传')
+    sums.accPending=pending
+    renderOptions()
+  },
   sensorWait(code) {
     stopPulse()
     if (code===1) sums.wearWaits++
@@ -325,6 +337,8 @@ const collector = new Collector({
   end(message) {
     if (!leaving) markActive(false)
     stopPulse()
+    sums.accPending=false
+    renderOptions()
     $('retryBar').hidden=true
     // A normal stop releases GATT but preserves the selected device handle.
     const clean = message.startsWith('已断开') || message.startsWith('已暂停')
@@ -480,6 +494,10 @@ on('copy',async()=>{
   }
 })
 function opticsHint() {
+  if (scope.motion && sums.accPending) {
+    put('opticsHint','三轴回读 12.5 Hz，暂不启动三轴。光学维持 100 Hz 目标，每分钟重试三轴设置。')
+    return
+  }
   const wanted=scope.mask===7?'三色':'双色'
   const received=scope.traces.ppg.tag
   const changing=mode==='stream' && received && received!==scope.mask
@@ -488,7 +506,7 @@ function opticsHint() {
     scope.motion?'绿光、红外和红光连续出数 10 秒后开启三轴。频繁停包时可关闭三轴。':'仅采绿光、红外和红光，保留心率和血氧估算。')
 }
 function renderOptions() {
-  put('accUnit',scope.motion?'Hz':'')
+  put('accUnit',scope.motion && !sums.accPending?'Hz':'')
   for (const [name,val] of Object.entries({filtered:scope.filtered,raw:!scope.filtered,three:scope.mask===7,two:scope.mask===5}))
     $(name).setAttribute('aria-pressed',String(val))
   opticsHint()
@@ -558,7 +576,7 @@ function renderStats() {
   if (oxygenEstimate && now-scope.traces.ppg.end>1100) clearOxygen('等待连续数据')
   if (pulseAt && now-scope.traces.ppg.end>2000) {pulseAt=0;put('bpm','—')}
   put('ppg',mode==='stream'?scope.traces.ppg.rate(now):'—')
-  put('acc',!scope.motion?'关':mode==='stream'?scope.traces.acc.rate(now):'—')
+  put('acc',!scope.motion?'关':sums.accPending?'待机':mode==='stream'?scope.traces.acc.rate(now):'—')
   put('elapsed',duration(lastAt-firstAt))
   put('arrival',lastAt?'最后收包 '+clock(lastAt,true):scope.preview?'示例仅供预览，未接收数据':'等待真实数据')
   if (!$('statsDialog').hasAttribute('open')) return
@@ -581,6 +599,7 @@ function renderStats() {
     '已尝试重连':Math.max(0,connection-1)+' 次',
     '浏览器报告蓝牙断开':sums.drops+' 次',
     '未检测到佩戴 / 光学异常':sums.wearWaits+' / '+sums.opticalError+' 次',
+    '三轴采样设置':!scope.motion?'关闭':sums.accPending?'回读 12.5 Hz，等待重试':'目标 100 Hz',
     '重连后恢复收包':sums.restored+' 次',
     '采集中切到后台':sums.hidden+' 次',
     '网页计时延迟超过 1 秒':sums.pause?'最长 '+(sums.pause/1000).toFixed(1)+' 秒':'未记录',

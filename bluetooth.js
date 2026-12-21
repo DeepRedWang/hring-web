@@ -496,24 +496,36 @@ class BrowserSession extends Session {
     }
   }
   changeRequested() {
-    return this.restartRequested || this.mask!==this.requestedMask || this.motion!==this.requestedMotion
+    return this.restartRequested || this.mask!==this.requestedMask || this.configuredMotion!==this.requestedMotion
   }
   async opticalOnly() {
-    this.state('配置中','正在回读光学采样率')
-    await this.rate(0)
-    this.restore=this.mask===7
-    await this.setOptics(this.mask)
-    await this.delay(600)
+    if (!this.active.includes('ppg')) {
+      this.state('配置中','正在回读光学采样率')
+      await this.rate(0)
+      this.restore=this.mask===7
+      await this.setOptics(this.mask)
+      await this.delay(600)
+      if (this.changeRequested()) return
+      await this.begin('ppg')
+    }
     if (this.changeRequested()) return
-    await this.begin('ppg')
-    if (this.changeRequested()) return
-    this.state('采集中','仅采光学，三轴已关闭')
+    this.state('采集中',this.configuredMotion?'光学正常，三轴回读 12.5 Hz，稍后自动重试 100 Hz':'仅采光学，三轴已关闭')
+    const retryAt=Date.now()+60000
     while (!this.changeRequested()) {
       await this.delay(350)
       if (this.changeRequested()) return
       const now=Date.now()
       if (now-this.last.ppg>8000) {
         await this.onStall(now)
+      } else if (this.configuredMotion && now>=retryAt && now-this.last.ppg<1000) {
+        // Never stop an active PPG stream for the ACC readback retry.
+        await this.rate(2)
+        if (this.changeRequested()) return
+        this.motion=true
+        this.motionRate?.(100)
+        await this.begin('acc')
+        if (!this.changeRequested()) await super.watchBoth(()=>this.changeRequested())
+        return
       } else if (now>=this.nextBattery && now-this.last.ppg<1500 && this.connected && !this.pending) {
         const info=await this.command(0x0200,[71,67]).catch(()=>null)
         this.showBattery(info)
@@ -527,9 +539,21 @@ class BrowserSession extends Session {
     for (;;) {
       this.restartRequested=false
       this.mask=this.requestedMask
-      this.motion=this.requestedMotion
-      if (this.motion) await super.stream(this.mask,()=>this.changeRequested())
-      else await this.opticalOnly()
+      this.configuredMotion=this.motion=this.requestedMotion
+      while (!this.changeRequested()) {
+        try {
+          if (this.motion) await super.stream(this.mask,()=>this.changeRequested())
+          else await this.opticalOnly()
+          break
+        } catch (e) {
+          // Only a valid ACK and two identical known idle-rate replies allow
+          // this path. A GATT error or unexpected value must still propagate.
+          if (e.accReadback!==12.5 || this.active.includes('acc') || this.uncertain) throw e
+          this.check()
+          this.motion=false
+          this.motionRate?.(12.5)
+        }
+      }
       this.check()
       if (this.restartRequested) this.state('恢复中','戒指仍能应答，正在原连接上重启采集')
       else this.state('切换中','正在停采并切换采集通道')
@@ -595,6 +619,7 @@ export class Collector {
     s.recovered=()=>h.recovered?.()
     s.sensorWait=code=>h.sensorWait?.(code)
     s.restarting=()=>h.restarting?.()
+    s.motionRate=hz=>h.motionRate?.(hz)
     s.switched=()=>h.switched?.()
     h.attempt(this.retries)
     let message = '', retry = false

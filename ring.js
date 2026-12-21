@@ -210,7 +210,16 @@ class Session {
     }
     const ack = await this.command(0x03f8, [channel, 0x10, 0x27, 0, 0])
     await this.delay(350)
-    if (!same(ack, [0, channel]) || await read() !== 10000) throw new Error('100 Hz 设置未获确认')
+    if (!same(ack, [0, channel])) throw new Error('100 Hz 设置未获确认')
+    const actual = await read()
+    if (channel === 2 && actual === 1250) {
+      // A successful write can still leave the sensor at its idle rate.
+      await this.delay(1200)
+      const confirmed = await read()
+      if (confirmed === 10000) return
+      if (confirmed === 1250) throw Object.assign(new Error('三轴仍为 12.5 Hz'), { accReadback: 12.5 })
+    }
+    if (actual !== 10000) throw new Error('100 Hz 设置未获确认')
   }
 
   async setOptics(mask) {
@@ -260,6 +269,10 @@ class Session {
     }
     if (shouldSwitch()) return
     await this.begin('acc')
+    await this.watchBoth(shouldSwitch)
+  }
+
+  async watchBoth(shouldSwitch) {
     const joined = Date.now()
     this.state('采集中', '等待三轴首包')
     let both = false

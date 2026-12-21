@@ -65,9 +65,16 @@ class Session {
         if (id === COMMAND && this.pending && this.pending.op === op) this.pending.ack(data)
         if (this.ending || this.cancelled) continue
         if (this.test) this.test.feed(id, op, data, now)
+        // AppECGPPGStatus contains ECG status first and optical status second.
+        // Ignore stale reports when the optical upload is not running.
+        if (id === COMMAND && op === 0x0314 && data.length >= 2 && data[1] <= 2 &&
+            !this.test && this.active.includes('ppg')) {
+          this.opticalStatus = data[1]
+        }
         if (id !== STREAM || this.test || (op !== 0x060f && op !== 0x0608)) continue
         const wave = decodeWave(op, data)
         if (!wave || !this.active.includes(wave.kind)) continue
+        if (wave.kind === 'ppg') this.opticalStatus = null
         this.last[wave.kind] = now
         this.samples(wave, now)
       }
@@ -213,6 +220,7 @@ class Session {
   }
 
   async begin(kind) {
+    if (kind === 'ppg') this.opticalStatus = null
     this.active.push(kind)
     const ack = await this.command(0x030b, [2, kind === 'ppg' ? 4 : 2])
     if (!same(ack, [0])) throw new Error('戒指拒绝开启 ' + kind.toUpperCase())
@@ -236,10 +244,17 @@ class Session {
     }
     if (mask === 7) {
       this.state('采集中', '三色 PPG 已到达，连续出数 10 秒后开启三轴')
-      const first = this.last.ppg
+      let first = this.last.ppg
       while (this.last.ppg - first < 10000) {
         if (shouldSwitch()) return
-        if (Date.now() - this.last.ppg >= 8000) throw new Error('三色 PPG 停包，可直接切换双色')
+        if (Date.now() - this.last.ppg >= 8000) {
+          if (!(this.opticalStatus > 0 && this.waitForSensor)) throw new Error('三色 PPG 停包，可直接切换双色')
+          if (!await this.waitForSensor(this.opticalStatus)) return
+          await this.begin('ppg')
+          if (shouldSwitch()) return
+          first = this.last.ppg
+          this.state('采集中', '三色 PPG 已恢复，连续出数 10 秒后开启三轴')
+        }
         await this.delay(200)
       }
     }
@@ -309,4 +324,4 @@ class Session {
   }
 }
 
-export { Session }
+export { Session, isInfo }

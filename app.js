@@ -145,6 +145,8 @@ function updatePulse() {
 }
 function resetStats() {
   sums={ppg:0,acc:0,jumps:[0,0],gaps:[0,0],previous:[null,null],hidden:0,pause:0,firstIssue:'',events:[],drops:0,restored:0}
+  sums.wearWaits=0
+  sums.opticalError=0
   recoveryPending=false
   firstAt=lastAt=0
   connection=0
@@ -271,6 +273,15 @@ const collector = new Collector({
   paused(ms) { sums.pause=Math.max(sums.pause,ms) },
   incident(reason) {incident(reason);logLink(reason+'，尝试保持原连接')},
   recovered() {logLink('原连接恢复收包')},
+  restarting() {logLink('设备状态应答正常，在原连接上重启采集')},
+  sensorWait(code) {
+    stopPulse()
+    if (code===1) sums.wearWaits++
+    else sums.opticalError++
+    if (sums.waitingForSensor!==code)
+      logLink(code===1?'戒指未检测到佩戴，保留蓝牙连接':'戒指报告光学传感器异常，保留连接等待重试')
+    sums.waitingForSensor=code
+  },
   verified(current) {
     device=current
     if (current.id && $('autoConnect').checked) preference('device',current.id)
@@ -287,6 +298,10 @@ const collector = new Collector({
     $('retryBar').hidden=!active
   },
   sample(wave,at) {
+    if (wave.kind==='ppg' && sums.waitingForSensor) {
+      logLink('已重新收到光学波形')
+      sums.waitingForSensor=0
+    }
     if (recoveryPending) {
       recoveryPending=false
       sums.restored++
@@ -565,6 +580,7 @@ function renderStats() {
     '三轴最大间隔':sums.gaps[1]?sums.gaps[1]+' ms':'—',
     '已尝试重连':Math.max(0,connection-1)+' 次',
     '浏览器报告蓝牙断开':sums.drops+' 次',
+    '未检测到佩戴 / 光学异常':sums.wearWaits+' / '+sums.opticalError+' 次',
     '重连后恢复收包':sums.restored+' 次',
     '采集中切到后台':sums.hidden+' 次',
     '网页计时延迟超过 1 秒':sums.pause?'最长 '+(sums.pause/1000).toFixed(1)+' 秒':'未记录',

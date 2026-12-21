@@ -1,5 +1,5 @@
 import { NAME, SERVICE, COMMAND, STREAM, Frames } from './protocol.js'
-import { Session } from './ring.js'
+import { Session, isInfo } from './ring.js'
 
 // Feature detection is definitive. The reported OS is used only for instructions.
 export function browserGuide(nav, secure, policy) {
@@ -325,7 +325,11 @@ class BrowserSession extends Session {
     this.state('等待数据',reason+'，等待延迟的数据')
     await super.delay(1500)
     if (this.changeRequested()) return
-    if (this.motion && !resumed() && live() && Date.now()-latest()<4000) {
+    // A valid wear report still reaches us over the control characteristic.
+    // Preserve the link and any live ACC upload while waiting for contact.
+    if (!resumed() && live() && this.opticalStatus>0 && (!this.motion || Date.now()-this.last.acc<4000)) {
+      await this.restartSilentChannel('ppg')
+    } else if (this.motion && !resumed() && live() && Date.now()-latest()<4000) {
       const kind=this.last.ppg<this.last.acc?'ppg':'acc'
       if (Date.now()-this.last[kind]>12000) await this.restartSilentChannel(kind)
     }
@@ -341,12 +345,36 @@ class BrowserSession extends Session {
     }
     this.check()
     if (this.changeRequested()) return
+    if (!resumed() && allQuiet && live() && Date.now()-latest()>8000 &&
+        (!this.lastRestart || now-this.lastRestart>=60000)) {
+      // GATT.connected may remain true for a dead peripheral. Only restart
+      // the streams after one fresh, validated status reply on this link.
+      this.state('恢复中','波形仍未恢复，正在确认戒指能否应答')
+      const info=await this.command(0x0200,[71,67]).catch(()=>null)
+      this.check()
+      if (!info || !isInfo(info)) {
+        this.uncertain=true
+        throw Error(reason+'，设备状态未确认，释放连接后重试')
+      }
+      this.showBattery(info)
+      if (this.changeRequested()) return
+      if (!resumed() && live() && Date.now()-latest()>8000 && info[4]===0) {
+        this.lastRestart=now
+        this.restartRequested=true
+        this.restarting?.()
+        return
+      }
+    }
     if (!resumed()) throw Error(reason+'，未收到蓝牙断开事件')
     this.recovered?.()
     this.state('采集中',this.motion?'光学与三轴已恢复，沿用当前连接':'光学已恢复，沿用当前连接')
   }
   async restartSilentChannel(kind) {
     const optical=kind==='ppg', label=optical?'光学':'三轴'
+    if (optical && this.opticalStatus>0) {
+      if (await this.waitForSensor(this.opticalStatus)) await this.begin(kind)
+      return
+    }
     this.state('恢复中',label+'停包，保留另一路数据并尝试恢复')
     // Both channels share the same GATT characteristic. Leave notifications
     // and the other sensor running. Use only acknowledged, serialized writes.
@@ -361,7 +389,51 @@ class BrowserSession extends Session {
     await super.begin(kind)
     const until=Date.now()+this.firstPacketWait(kind)
     while (!this.last[kind] && !this.changeRequested() && Date.now()<until) await this.delay(100)
-    if (!this.last[kind] && !this.changeRequested()) throw Error(label+'重启后仍停包')
+    if (!this.last[kind] && !this.changeRequested()) {
+      if (optical && this.opticalStatus>0) {
+        if (await this.waitForSensor(this.opticalStatus)) await this.begin(kind)
+      } else throw Error(label+'重启后仍停包')
+    }
+  }
+  async waitForSensor(code) {
+    const ack=await this.command(0x030b,[0,4])
+    if (ack.length!==1 || ack[0]!==0) throw Error('光学通道停止未确认')
+    this.active=this.active.filter(k=>k!=='ppg')
+    delete this.last.ppg
+    this.opticalStatus=null
+    const noContact=code===1
+    this.sensorWait?.(code)
+    // Dual optics can run with motion immediately. Three-color mode must
+    // still observe its 10 s optical lead-in before starting ACC.
+    if (noContact && this.motion && this.mask===5 && !this.active.includes('acc') && !this.changeRequested()) {
+      await this.rate(2)
+      if (this.changeRequested()) return false
+      await super.begin('acc')
+    }
+    this.state(noContact?'等待佩戴':'传感器异常',noContact?
+      '戒指未检测到佩戴。请将感应窗贴紧指腹，光学将自动重试。':
+      '戒指报告光学传感器异常，稍后自动重试。')
+    const until=Date.now()+(noContact?15000:30000)
+    while (!this.changeRequested() && Date.now()<until) await this.delay(200)
+    if (this.changeRequested()) return false
+    if (Date.now()>=this.nextBattery) {
+      let docked=false
+      for (;;) {
+        const info=await this.command(0x0200,[71,67])
+        if (!isInfo(info)) throw Error('无法确认戒指充电状态')
+        this.showBattery(info)
+        if (info[4]!==2 && info[4]!==3) break
+        docked=true
+        this.state('充电中','取下戒指并戴好后自动恢复采集')
+        await this.delay(4000)
+      }
+      if (docked) {
+        this.restartRequested=true
+        return false
+      }
+    }
+    await this.rate(0)
+    return !this.changeRequested()
   }
   async command(op,payload) {
     try {
@@ -381,15 +453,29 @@ class BrowserSession extends Session {
   }
   async begin(kind) {
     const optical=kind==='ppg', label=optical?'光学':'三轴'
-    for (let n=0;n<2;n++) {
+    if (!optical && this.active.includes('acc')) {
+      if (!this.last.acc || Date.now()-this.last.acc>12000) await this.restartSilentChannel('acc')
+      return
+    }
+    let retried=false
+    while (!this.changeRequested()) {
       this.check()
       await super.begin(kind)
       this.api.stage('等待'+label+'首包')
-      this.state('等待数据',(n?'已重启通道，':'已确认 100 Hz，')+'等待'+label+'首包')
+      this.state('等待数据',(retried?'已重启通道，':'已确认 100 Hz，')+'等待'+label+'首包')
       const start=Date.now()
-      while (!this.last[kind] && !this.changeRequested() && Date.now()-start<this.firstPacketWait(kind)) await this.delay(100)
+      while (!this.last[kind] && !this.changeRequested() && Date.now()-start<this.firstPacketWait(kind)) {
+        if (optical && this.opticalStatus>0 && Date.now()-start>=4000) break
+        await this.delay(100)
+      }
       if (this.last[kind] || this.changeRequested()) return
-      if (n) throw Error('重启后仍未收到'+label+'数据')
+      if (optical && this.opticalStatus>0) {
+        if (!await this.waitForSensor(this.opticalStatus)) return
+        retried=false
+        continue
+      }
+      if (retried) throw Error('重启后仍未收到'+label+'数据')
+      retried=true
       this.state('恢复中',label+'没有出数，正在单独重启该通道')
       const ack=await this.command(0x030b,[0,optical?4:2])
       if (ack.length!==1 || ack[0]!==0) throw Error(label+'通道停止未确认')
@@ -410,7 +496,7 @@ class BrowserSession extends Session {
     }
   }
   changeRequested() {
-    return this.mask!==this.requestedMask || this.motion!==this.requestedMotion
+    return this.restartRequested || this.mask!==this.requestedMask || this.motion!==this.requestedMotion
   }
   async opticalOnly() {
     this.state('配置中','正在回读光学采样率')
@@ -439,12 +525,14 @@ class BrowserSession extends Session {
     this.requestedMotion=motion
     // Mode changes run in this same serialized loop, never directly from a tap.
     for (;;) {
+      this.restartRequested=false
       this.mask=this.requestedMask
       this.motion=this.requestedMotion
       if (this.motion) await super.stream(this.mask,()=>this.changeRequested())
       else await this.opticalOnly()
       this.check()
-      this.state('切换中','正在停采并切换采集通道')
+      if (this.restartRequested) this.state('恢复中','戒指仍能应答，正在原连接上重启采集')
+      else this.state('切换中','正在停采并切换采集通道')
       while (this.active.length) {
         const kind=this.active[this.active.length-1]
         const ack=await this.command(0x030b,[0,kind==='ppg'?4:2])
@@ -505,6 +593,8 @@ export class Collector {
     s.paused=ms=>h.paused?.(ms)
     s.incident=reason=>h.incident?.(reason)
     s.recovered=()=>h.recovered?.()
+    s.sensorWait=code=>h.sensorWait?.(code)
+    s.restarting=()=>h.restarting?.()
     s.switched=()=>h.switched?.()
     h.attempt(this.retries)
     let message = '', retry = false

@@ -84,6 +84,10 @@ canvas{position:absolute;inset:0;width:100%;height:calc(100% + 25px);display:blo
 .dual .r,.dual #v2{display:none}
 .dual .ir,.dual #v1{top:calc(33.333% + 6px)}
 .dual .motion,.dual #v3{top:calc(66.667% + 6px)}
+.opticalOnly .motion,.opticalOnly #v3{display:none}
+.opticalOnly .ir,.opticalOnly #v1{top:calc(33.333% + 6px)}
+.opticalOnly .r,.opticalOnly #v2{top:calc(66.667% + 6px)}
+.opticalOnly.dual .ir,.opticalOnly.dual #v1{top:calc(50% + 6px)}
 .caption i{height:8px;width:8px}
 .g i{background:var(--ppg)}.ir i{background:var(--ir)}.r i{background:var(--r)}
 em{font-style:normal;color:var(--x);font-weight:650;font-size:.8125rem}

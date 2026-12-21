@@ -308,8 +308,10 @@ class BrowserSession extends Session {
   }
   async onStall(now) {
     this.check()
-    const bothQuiet=now-Math.max(this.last.ppg,this.last.acc)>8000
-    const label=bothQuiet?'光学和三轴':now-this.last.ppg>12000?'光学':'三轴'
+    const latest=()=>this.motion?Math.max(this.last.ppg,this.last.acc):this.last.ppg
+    const oldest=()=>this.motion?Math.min(this.last.ppg,this.last.acc):this.last.ppg
+    const allQuiet=now-latest()>8000
+    const label=!this.motion?'光学':allQuiet?'光学和三轴':now-this.last.ppg>12000?'光学':'三轴'
     const reason=label+'停包'
     this.incident?.(reason)
     // STREAM carries both channels. Never unsubscribe a healthy channel to
@@ -319,16 +321,15 @@ class BrowserSession extends Session {
       this.connected=false
       throw Error(reason+'，蓝牙连接已失效')
     }
-    const resumed=()=>Date.now()-Math.min(this.last.ppg,this.last.acc)<8000
+    const resumed=()=>Date.now()-oldest()<8000
     this.state('等待数据',reason+'，等待延迟的数据')
     await super.delay(1500)
     if (this.changeRequested()) return
-    if (!resumed() && live() && Date.now()-Math.max(this.last.ppg,this.last.acc)<4000) {
+    if (this.motion && !resumed() && live() && Date.now()-latest()<4000) {
       const kind=this.last.ppg<this.last.acc?'ppg':'acc'
       if (Date.now()-this.last[kind]>12000) await this.restartSilentChannel(kind)
     }
-    if (!resumed() && bothQuiet && live() &&
-        Date.now()-Math.max(this.last.ppg,this.last.acc)>8000 &&
+    if (!resumed() && allQuiet && live() && Date.now()-latest()>8000 &&
         (!this.renewedAt || now-this.renewedAt>=30000)) {
       this.renewedAt=Date.now()
       this.state('恢复中','蓝牙尚未报告断开，正在恢复波形订阅')
@@ -342,7 +343,7 @@ class BrowserSession extends Session {
     if (this.changeRequested()) return
     if (!resumed()) throw Error(reason+'，未收到蓝牙断开事件')
     this.recovered?.()
-    this.state('采集中','光学与三轴已恢复，沿用当前连接')
+    this.state('采集中',this.motion?'光学与三轴已恢复，沿用当前连接':'光学已恢复，沿用当前连接')
   }
   async restartSilentChannel(kind) {
     const optical=kind==='ppg', label=optical?'光学':'三轴'
@@ -409,16 +410,41 @@ class BrowserSession extends Session {
     }
   }
   changeRequested() {
-    return this.mask!==this.requestedMask
+    return this.mask!==this.requestedMask || this.motion!==this.requestedMotion
   }
-  async stream(mask) {
+  async opticalOnly() {
+    this.state('配置中','正在回读光学采样率')
+    await this.rate(0)
+    this.restore=this.mask===7
+    await this.setOptics(this.mask)
+    await this.delay(600)
+    if (this.changeRequested()) return
+    await this.begin('ppg')
+    if (this.changeRequested()) return
+    this.state('采集中','仅采光学，三轴已关闭')
+    while (!this.changeRequested()) {
+      await this.delay(350)
+      if (this.changeRequested()) return
+      const now=Date.now()
+      if (now-this.last.ppg>8000) {
+        await this.onStall(now)
+      } else if (now>=this.nextBattery && now-this.last.ppg<1500 && this.connected && !this.pending) {
+        const info=await this.command(0x0200,[71,67]).catch(()=>null)
+        this.showBattery(info)
+      }
+    }
+  }
+  async stream(mask,motion=true) {
     this.requestedMask=mask
+    this.requestedMotion=motion
     // Mode changes run in this same serialized loop, never directly from a tap.
     for (;;) {
       this.mask=this.requestedMask
-      await super.stream(this.mask,()=>this.changeRequested())
+      this.motion=this.requestedMotion
+      if (this.motion) await super.stream(this.mask,()=>this.changeRequested())
+      else await this.opticalOnly()
       this.check()
-      this.state('切换中','正在停采并切换光学通道')
+      this.state('切换中','正在停采并切换采集通道')
       while (this.active.length) {
         const kind=this.active[this.active.length-1]
         const ack=await this.command(0x030b,[0,kind==='ppg'?4:2])
@@ -443,12 +469,13 @@ export class Collector {
     this.device = null
     this.retries = 0
   }
-  async start(device, mask) {
+  async start(device, mask, motion=true) {
     if (this.active || this.retry) return
     const problem = deviceProblem(device)
     if (problem) return this.hooks.end(problem)
     this.device = device
     this.mask = mask
+    this.motion = motion
     this.retries = 0
     this.stopping = false
     await this.attempt()
@@ -458,6 +485,10 @@ export class Collector {
     this.mask=mask
     if (this.active && !this.stopping)
       this.active.requestedMask=mask
+  }
+  setMotion(enabled) {
+    this.motion=enabled
+    if (this.active && !this.stopping) this.active.requestedMotion=enabled
   }
   async attempt() {
     const h = this.hooks
@@ -483,7 +514,7 @@ export class Collector {
       this.device=radio.device
       handshake=true
       h.verified?.(this.device)
-      await s.stream(this.mask)
+      await s.stream(this.mask,this.motion)
     } catch (e) {
       if (!this.stopping) {
         message = (handshake?'':radio.step+' · ')+(radio.dropped?'浏览器报告蓝牙断开':readable(e))

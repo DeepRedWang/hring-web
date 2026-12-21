@@ -60,7 +60,7 @@
         <div class="pulse" title="绿光估算，每 4 秒更新"><span><svg><use href="#heart"/></svg><b id="pulseLabel">心率估算</b></span><strong id="bpm">—</strong><small>bpm</small></div>
         <div class="liveO2" title="网页估算，未经 R99 标定"><span>血氧估算</span><strong id="o2live">—</strong><small>%</small></div>
         <div><span>PPG 实收</span><strong id="ppg">—</strong><small>Hz</small></div>
-        <div><span>三轴实收</span><strong id="acc">—</strong><small>Hz</small></div>
+        <div><span>三轴实收</span><strong id="acc">—</strong><small id="accUnit">Hz</small></div>
         <div><span>采集时长</span><strong id="elapsed">00:00:00</strong></div>
       </div>
       <div id="scope">
@@ -78,6 +78,7 @@
         <h2><svg><use href="#tune"/></svg>采集设置</h2>
         <div class="row pref"><span>目标采样率</span><b>100 Hz</b></div>
         <div class="row pref"><span>光学通道</span><div class="segment"><button id="two" aria-pressed="false">双色</button><button id="three" aria-pressed="true">三色</button></div></div>
+        <label class="row pref"><span>三轴加速度<small>关闭后仅采光学</small></span><input type="checkbox" role="switch" checked id="motion"></label>
         <p class="hint" id="opticsHint" aria-live="polite">三色包含血氧估算所需的红光和红外。</p>
         <label class="row pref"><span>打开网页自动连接</span><input type="checkbox" role="switch" checked id="autoConnect"></label>
         <label class="row pref"><span>平滑滚动<small>缓冲 1.6 秒</small></span><input type="checkbox" role="switch" id="smooth"></label>
@@ -108,7 +109,7 @@
   <p>iPhone 上可退出 Bluefy，在系统「设置」的「蓝牙」里关闭再打开蓝牙，确认 Bluefy 有蓝牙权限。仍找不到时试着把戒指放回充电座再取出。若总要这样才能发现，请记录「收包详情」的首次异常，向厂商核实断线后的广播行为。</p>
   <button id="allDevices" class="outline">显示全部蓝牙设备</button>
   <h3>采集与重连</h3>
-  <p>连接时核对 YC162R99 和固件 0.01，配置并回读 100 Hz。采集中可以直接切换双色和三色，网页会短暂停采后自动恢复，并在本机记住选择。三色会增加红光，光学持续出数 10 秒后启动三轴。若频繁停包，建议切回双色。</p>
+  <p>连接时核对 YC162R99 和固件 0.01，为启用的通道配置并回读 100 Hz。可以切换双色、三色或开关三轴，网页会短暂停采后自动恢复，并在本机记住选择。三色联采时，光学持续出数 10 秒后启动三轴。若频繁停包，可保留三色并关闭三轴，或选择双色和三轴。</p>
   <p>看到「自动查找」或「等待重连」时无需操作。前者在查找浏览器授权记录，后者会自动重试蓝牙连接。退出网页前请点「停止采集」，等到显示「已断开」。</p>
   <p>首次使用请点「连接戒指」并选择自己的 R99。网页在本机记住通过核验的设备标识。浏览器允许时，下次打开会自动连接并采集。点「停止采集」可暂停，点「开始采集」可继续。</p>
   <p>若没有弹出蓝牙列表，点「取消」，检查系统蓝牙和 Bluefy 的蓝牙权限。可用下方按钮切换搜索范围。重连失败时可点「重新选择戒指」。</p>

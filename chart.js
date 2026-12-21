@@ -29,6 +29,7 @@ export class Scope {
     this.last = 0
     this.dirty = true
     this.mask = 7
+    this.motion = true
     this.lastScroll = 0
     this.resize = this.resize.bind(this)
     this.resize()
@@ -76,12 +77,15 @@ export class Scope {
   }
   paint(end) {
     const dual = (this.traces.ppg.tag ?? this.mask)===5
-    const lanes = dual?[0,1,3]:[0,1,2,3]
+    const lanes = dual?[0,1]:[0,1,2]
+    if (this.motion) lanes.push(3)
     const c = this.ctx, w = this.width, h = this.height, lane = h/lanes.length
-    if (this.dual!==dual) {
+    if (this.dual!==dual || this.drawnMotion!==this.motion) {
       this.dual=dual
+      this.drawnMotion=this.motion
       this.plot.classList.toggle('dual',dual)
-      this.canvas.setAttribute('aria-label',dual?'十秒波形图，依次为绿光、红外、三轴加速度':'十秒波形图，依次为绿光、红外、红光、三轴加速度')
+      this.plot.classList.toggle('opticalOnly',!this.motion)
+      this.canvas.setAttribute('aria-label','十秒波形图，依次为'+lanes.map(i=>['绿光','红外','红光','三轴加速度'][i]).join('、'))
     }
     c.clearRect(0,0,w,h+25)
     c.lineWidth = 1

@@ -58,6 +58,8 @@ document.querySelectorAll('dialog').forEach(d=>{
 
 const scope = new Scope()
 scope.mask=preference('waveMask')==='5'?5:7
+scope.motion=preference('motion')!=='off'
+$('motion').checked=scope.motion
 const viewport=$('viewport')
 let touch,swipedAt=0
 viewport.addEventListener('scroll',()=>{scope.lastScroll=Date.now()},{passive:true})
@@ -429,7 +431,7 @@ async function begin(all=onApple(navigator), repick=false) {
   controls('stream')
   markActive(true)
   wake()
-  await collector.start(device,scope.mask)
+  await collector.start(device,scope.mask,scope.motion)
 }
 on('connect',e=>{
   if (fromSwipe(e)) return
@@ -467,9 +469,11 @@ function opticsHint() {
   const received=scope.traces.ppg.tag
   const changing=mode==='stream' && received && received!==scope.mask
   put('opticsHint',changing?'已选'+wanted+'，等待戒指切换。':
-    scope.mask===7?'绿光、红外和红光。连续出数 10 秒后开启三轴。':'绿光和红外。血氧估算需要红光，请切到三色。')
+    scope.mask===5?'绿光和红外。血氧估算需要红光，请切到三色。':
+    scope.motion?'绿光、红外和红光连续出数 10 秒后开启三轴。频繁停包时可关闭三轴。':'仅采绿光、红外和红光，保留心率和血氧估算。')
 }
 function renderOptions() {
+  put('accUnit',scope.motion?'Hz':'')
   for (const [name,val] of Object.entries({filtered:scope.filtered,raw:!scope.filtered,three:scope.mask===7,two:scope.mask===5}))
     $(name).setAttribute('aria-pressed',String(val))
   opticsHint()
@@ -485,6 +489,13 @@ for (const id of ['filtered','raw','three','two']) on(id,()=>{
   }
   renderOptions()
 })
+$('motion').onchange=()=>{
+  scope.motion=$('motion').checked
+  preference('motion',scope.motion?'on':'off')
+  collector.setMotion(scope.motion)
+  renderOptions()
+  renderStats()
+}
 $('smooth').onchange=()=>{scope.smooth=$('smooth').checked;scope.dirty=true}
 $('autoConnect').onchange=()=>{
   const enabled=$('autoConnect').checked
@@ -531,7 +542,8 @@ function renderStats() {
   const now=Date.now()
   if (oxygenEstimate && now-scope.traces.ppg.end>1100) clearOxygen('等待连续数据')
   if (pulseAt && now-scope.traces.ppg.end>2000) {pulseAt=0;put('bpm','—')}
-  for(const k of ['ppg','acc']) put(k,mode==='stream'?scope.traces[k].rate(now):'—')
+  put('ppg',mode==='stream'?scope.traces.ppg.rate(now):'—')
+  put('acc',!scope.motion?'关':mode==='stream'?scope.traces.acc.rate(now):'—')
   put('elapsed',duration(lastAt-firstAt))
   put('arrival',lastAt?'最后收包 '+clock(lastAt,true):scope.preview?'示例仅供预览，未接收数据':'等待真实数据')
   if (!$('statsDialog').hasAttribute('open')) return
